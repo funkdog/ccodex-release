@@ -33,7 +33,7 @@ Get-AppxPackage -Name OpenAI.Codex -PackageTypeFilter Main |
     Select-Object Name,Version,Architecture,PackageFamilyName,Publisher,SignatureKind,Status
 ```
 
-提交 `93ef2cb` 提供只读诊断。只有 PR #1 标明源码试用候选且你检出的提交包含该候选时，才继续下面的启动步骤。`activation-unvalidated` 表示包布局匹配，仍需由试用入口核对启动身份和 CLI 握手。若包版本或身份无法核验，记录状态并通过开始菜单使用官方应用。
+提交 `93ef2cb` 提供只读诊断。只有 PR #1 标明源码试用候选且你检出的提交包含该候选时，才继续下面的启动步骤。首个候选识别的包版本是 `26.1120.6357.0`。`activation-unvalidated` 表示包布局匹配，仍需由试用入口核对启动身份和 CLI 握手。若包版本或身份无法核验，记录状态并通过开始菜单使用官方应用。
 
 ## 3. 启动试用并核对原生会话
 
@@ -43,7 +43,7 @@ Get-AppxPackage -Name OpenAI.Codex -PackageTypeFilter Main |
 .\tools\Invoke-HeavyTask.ps1 'node --test --test-concurrency=6 tests/windows-desktop-pilot-test.mjs tests/windows-pilot-gateway-test.mjs'
 ```
 
-构建和定向测试通过后，用开始菜单打开官方应用，确认登录与历史可见，并确认 Codex 使用 Windows 原生 agent。等正在进行的任务结束，通过应用正常退出，再运行一次只读诊断。只有 `status` 为 `activation-unvalidated`、`processState` 为 `none-observed` 时才继续。应用仍在运行或状态为 `indeterminate` 时，保留现有进程，记录状态后使用开始菜单。
+构建和定向测试通过后，用开始菜单打开官方应用，确认登录与历史可见，并确认 Codex 使用 Windows 原生 agent。等正在进行的任务结束，通过应用正常退出，再运行一次只读诊断。继续试用需要 `status` 为 `activation-unvalidated`、`processState` 为 `none-observed`，且 `observedBundledCliCount` 为 `0`。应用或其 CLI 仍在运行，或状态为 `indeterminate` 时，保留现有进程，记录状态后使用开始菜单。
 
 将以下配置存为单独的 `%LOCALAPPDATA%\MyCodexPilot\config.json`，使用无 BOM 的 UTF-8。把 `desktopApp` 换成第 2 步返回的 `package.location`，按 JSON 写法将路径中的 `\` 写成 `\\`。应用继续使用原有账号和 profile。
 
@@ -85,7 +85,9 @@ Get-AppxPackage -Name OpenAI.Codex -PackageTypeFilter Main |
 node bridge/desktop-launch.mjs --config "$env:LOCALAPPDATA\MyCodexPilot\config.json" --activate --windows-pilot
 ```
 
-窗口出现后打开 Codex，等待终端显示 `windowsPilot: verified` 和 `nativeHandshake: true`。这表示启动器已核验本次官方进程使用转接 CLI 的 marker，以及包内原生 CLI 的 app-server 初始化响应。反馈只记录是否通过。启动失败时记录 `Windows pilot [阶段]` 和首条脱敏错误。
+终端通过 `windowsPilot` 报告 `preflight`、`gateway`、`shim-build`、`activate`、`host-identity`、`shim-handshake`、`ready`。默认等待新进程身份 10 秒、原生 app-server 握手 90 秒。窗口出现后，在等待期间打开 Codex。
+
+终端同一条回执出现 `"windowsPilot":"verified"` 和 `"nativeHandshake":true` 时，才记为 CLI marker 通过。启动器已核验本次官方进程使用转接 CLI，以及包内原生 CLI 的 app-server 初始化响应。回执里的 `"rendererVerified":false` 表示界面仍待真机验证。启动失败时记录 `Windows pilot [阶段]` 和首条脱敏错误。
 
 在试用窗口确认原有登录和历史可见，用本地原生 Codex 在新会话里发送一条无敏感内容的消息并等到回复。若平时使用官方云端会话，也核对它仍能按原路径访问。
 
@@ -93,7 +95,7 @@ node bridge/desktop-launch.mjs --config "$env:LOCALAPPDATA\MyCodexPilot\config.j
 
 ## 4. 正常退出并恢复官方启动
 
-等测试会话结束后，通过应用正常退出，等终端报告 `windowsPilot: desktop-exited` 并返回。用同一条命令重开一次，确认 CLI 握手通过、刚才的原生试用会话可见。再次正常退出后，从开始菜单打开官方应用，确认原有登录、历史和窗口正常，原生新会话仍能收到回复。
+等测试会话结束后，通过应用正常退出，等终端报告 `"windowsPilot":"desktop-exited"` 并返回。用同一条命令重开一次，确认 CLI 握手通过、刚才的原生试用会话可见。再次正常退出后，从开始菜单打开官方应用，确认原有登录、历史和窗口正常，原生新会话仍能收到回复。
 
 启动失败或终端报告 `cleanup-pending` 时，如果已经出现应用窗口，先通过应用正常退出，再从开始菜单恢复。若退出后诊断仍报告正在运行或无法确认身份，记录复现条件和诊断状态。
 
@@ -106,7 +108,7 @@ node bridge/desktop-launch.mjs --config "$env:LOCALAPPDATA\MyCodexPilot\config.j
 官方包版本、架构、包族、Publisher、SignatureKind：
 构建及定向测试（通过 / 失败 / 跳过）：
 诊断 status / processState（退出前后）/ alias.state / bundledCli.access：
-试用启动 / CLI marker：
+试用启动 / 最后阶段 / CLI marker（verified 与 nativeHandshake）：
 原生登录 / 历史 / 聊天 / 云端会话：
 外部引擎名称和单轮回复结果：
 正常退出 / 重开试用 / 开始菜单恢复：
