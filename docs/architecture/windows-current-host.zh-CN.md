@@ -1,5 +1,7 @@
 # Windows 11 x64 官方 Desktop 宿主
 
+自愿测试者可从公开 PR 分支运行只读诊断和定向测试，按步骤提供脱敏结果。见 [Windows 11 x64 源码试用](../WINDOWS-PILOT.zh-CN.md)。
+
 ## 发行与启动证据
 
 OpenAI 当前的 Windows 安装指南指向 Microsoft Store 产品 `9PLM9XGG6VKS`。企业部署指南另有官方 x64 和 ARM64 MSIX，列出的 Windows 包名为 `OpenAI.Codex`。原 ChatGPT Windows 帮助页中的 Store 产品 `9NT1R1C2HH7J` 属于另一发行线。诊断从当前用户的 AppX 注册查找宿主。参见 [Windows 安装指南](https://learn.chatgpt.com/docs/windows/windows-app)、[企业部署指南](https://learn.chatgpt.com/docs/enterprise/windows-deployment)和 [原 Windows 应用帮助页](https://help.openai.com/en/articles/9982051-using-the-chatgpt-windows-app)。
@@ -32,7 +34,7 @@ node platforms/windows/current-host.mjs
 
 从源码编译后，`node bridge/desktop-launch.mjs --inspect-windows-host` 提供相同诊断。已有 `host: "current"` 的配置时，可用 `node bridge/desktop-launch.mjs --config <绝对路径> --inspect-only` 核对 `desktopApp` 是否指向注册位置或声明的应用入口。诊断以当前用户的包注册及清单为来源，并从同一进程句柄查询包全名、AUMID、映像路径和创建时间。没有权限查询的候选进程，以及同包族中身份不一致的进程，标记为 `indeterminate`。读取别名目录项仅提供存在性线索。报告不包含进程命令行、环境、会话或账号数据。参见 [Get-AppxPackage](https://learn.microsoft.com/en-us/powershell/module/appx/get-appxpackage)、[Get-AppxPackageManifest](https://learn.microsoft.com/en-us/powershell/module/appx/get-appxpackagemanifest)和 [Win32 进程包身份 API](https://learn.microsoft.com/en-us/windows/win32/appxpkg/functions)。
 
-`activation-unvalidated` 表示公开包布局匹配，Windows Desktop 激活仍关闭。未知版本、架构、App ID 或发行形态各自有诊断。禁止把 Windows 路径送入 macOS 的 UI 版本表，或在 Windows 当前宿主上使用 macOS 的 shell shim。
+`activation-unvalidated` 表示公开包布局匹配。显式试用还需核验新进程的官方包身份和 CLI 握手。未知版本、架构、App ID 或发行形态各自有诊断。禁止把 Windows 路径送入 macOS 的 UI 版本表，或在 Windows 当前宿主上使用 macOS 的 shell shim。
 
 ## 可重复验证
 
