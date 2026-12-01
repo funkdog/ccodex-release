@@ -104,6 +104,41 @@ test('reports accept decorated status and localized assumptions while retaining 
   assert.throws(() => parseResult('\x60\x60\x60\nstatus: done\n\x60\x60\x60\nstatus: completed', 0), /status/i);
 });
 
+test('delivery preserves fenced command output and ignores headings inside a fence', () => {
+  const body = [
+    'status: done', 'summary: Verified', '## Verification',
+    '```text', '$ node --test fixture-test.mjs', '## output', '2 passed, 0 failed', '```',
+    '## Unrequested Additions & Decisions', 'None',
+  ].join('\r\n');
+  const expected = ['$ node --test fixture-test.mjs', '## output', '2 passed, 0 failed'];
+  assert.deepEqual(validateResultSections(body, { requireVerification: true }).verification, expected);
+  assert.deepEqual(parseResult(body, 51).verification, expected);
+  assert.equal(parseResult(body, 51).body, body);
+  assert.deepEqual(validateResultSections(body, { requireVerification: true }).assumptions, []);
+});
+
+test('delivery requires a verification heading with evidence while legacy receipts remain readable', () => {
+  const report = (heading, evidence) =>
+    `status: done\nsummary: Historical receipt\n## ${heading}\n${evidence}\n## Assumptions & Trade-offs\n- Prior decision\n`;
+  for (const [heading, evidence] of [
+    ['Verification pending', '- TBD'],
+    ['Verification pending', '2 passed, 0 failed'],
+    ['Verification', '- **TBD**'],
+    ['Verification', '### Tests\n- TBD'],
+    ['Verification', '```text\n\n```'],
+    ['Evidence', '```text\n## Verification\n2 passed, 0 failed\n```'],
+  ]) {
+    const body = report(heading, evidence);
+    assert.throws(() => validateResultSections(body, { requireVerification: true }), /Verification/, heading);
+    assert.equal(parseResult(body, 1).status, 'done');
+    assert.equal(parseResult(body, 1).verification, undefined);
+    assert.deepEqual(parseResult(body, 1).assumptions, ['- Prior decision']);
+  }
+  for (const heading of ['Changes & Verification', '验证证据', 'Verification ###']) {
+    assert.deepEqual(validateResultSections(report(heading, '- 2 passed, 0 failed'), { requireVerification: true }).verification, ['- 2 passed, 0 failed']);
+  }
+});
+
 test('compact status and integration replies preserve repo and physical evidence', () => {
   const violations = Array.from({ length: 42 }, (_, index) => 'secret/' + index);
   const delta = { baseSha: 'base', headSha: 'head', commits: [], changed: [], outsideTouches: [], dirtyCount: 0, forbidViolations: violations };

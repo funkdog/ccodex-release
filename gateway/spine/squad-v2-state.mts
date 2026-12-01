@@ -76,46 +76,68 @@ function quoteCheckPath(value: string): string {
 }
 
 const ADDITIONS_HEADING = /^(?:Unrequested\s+Additions(?:\s*&\s*Decisions)?|Assumptions\s*&\s*Trade-offs|额外设定(?:与待决项)?|我加的(?:设定)?|关键假设与取舍|假设与取舍)/i;
-const VERIFICATION_HEADING = /^(?:(?:Changes\s*&\s*)?Verification|验证(?:证据|结果)?)/i;
+const VERIFICATION_HEADING = /^(?:(?:Changes\s*&\s*)?Verification|验证(?:证据|结果)?)$/i;
 const EMPTY_ADDITION = /^(?:[-*+•]\s*)?(?:none|n\/a|nil|无|没有|暂无|无需)[。.!！]?$/i;
+const EMPTY_VERIFICATION = /^(?:(?:[-*+•]|\d+[.)])\s+)?(?:\*{1,2}|`)?(?:tbd|todo|pending|not (?:run|tested|applicable)|none|n\/a|nil|待定|待验证|未运行|未验证|无|暂无)(?:\*{1,2}|`)?[。.!！]?$/i;
 
-function stripFencedBlocks(body: string): string {
+function receiptLines(body: string) {
+  const content = body.replace(/\r\n?/g, '\n').split('\n');
   let fence = '';
-  return body.replace(/\r\n?/g, '\n').split('\n').map(line => {
+  // Keep fence contents available as verification, while excluding them
+  // from the status and heading scans.
+  const outside = content.map((line, index) => {
     const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     if (fence) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = '';
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
+        fence = '';
+        content[index] = '';
+      }
       return '';
     }
     if (!marker) return line;
     fence = marker[1];
+    content[index] = '';
     return '';
-  }).join('\n');
+  });
+  return { content, outside };
 }
 
-function sectionLines(markdown: string, headings: RegExpExecArray[], pattern: RegExp): string[] {
-  const start = headings.findIndex(heading => pattern.test(heading[2]));
+type ReceiptHeading = { line: number; level: number; title: string };
+function sectionLines(lines: string[], headings: ReceiptHeading[], pattern: RegExp): string[] {
+  const start = headings.findIndex(heading => pattern.test(heading.title));
   if (start < 0) return [];
-  const slice = markdown.slice(
-    headings[start].index + headings[start][0].length,
-    headings.slice(start + 1).find(heading => heading[1].length <= headings[start][1].length)?.index,
-  );
-  return slice.trim().split('\n').map(line => line.trimEnd()).filter(line => Boolean(line.trim()));
+  const { line, level } = headings[start];
+  const end = headings.slice(start + 1).find(heading => heading.level <= level)?.line;
+  return lines.slice(line + 1, end).map(line => line.trimEnd()).filter(line => Boolean(line.trim()));
 }
 
-export function parseResult(body: string, reportedAt: number): SquadSlotResult {
-  const markdown = stripFencedBlocks(body);
+function readResult(body: string, reportedAt: number, validation?: { requireVerification?: boolean }): SquadSlotResult {
+  const { content, outside } = receiptLines(body);
+  const markdown = outside.join('\n');
   const status = markdown.match(/^[ \t]*(?:[-*+][ \t]+)?(?:status|\*\*status\*\*)[ \t]*:[ \t]*(['"]?)(done|blocked|escalate)\1[ \t]*$/im)?.[2]
     .toLowerCase() as SquadSlotResult['status'] | undefined;
   if (!status) throw new Error('Result requires status: done, blocked, or escalate.');
-  const headings = [...markdown.matchAll(/^ {0,3}(#{1,6})[ \t]+(.+)$/gm)];
-  const additions = sectionLines(markdown, headings, ADDITIONS_HEADING).filter(line => !EMPTY_ADDITION.test(line.trim()));
-  const verification = sectionLines(markdown, headings, VERIFICATION_HEADING).slice(0, 12);
+  const headings: ReceiptHeading[] = [];
+  outside.forEach((line, index) => {
+    const heading = line.match(/^ {0,3}(#{1,6})[ \t]+(.+)$/);
+    if (!heading) return;
+    headings.push({ line: index, level: heading[1].length, title: heading[2].replace(/[ \t]+#+[ \t]*$/, '').trim() });
+    content[index] = '';
+  });
+  const additions = sectionLines(outside, headings, ADDITIONS_HEADING);
+  const verification = sectionLines(content, headings, VERIFICATION_HEADING)
+    .filter(line => !EMPTY_VERIFICATION.test(line.trim())).slice(0, 12);
+  if (validation && !additions.length) {
+    throw new Error('Include "## Unrequested Additions & Decisions" (write "None" if none).');
+  }
+  if (validation?.requireVerification && status === 'done' && !verification.length) {
+    throw new Error('Include non-empty "## Verification" with commands/tests run and concrete metrics.');
+  }
   const summary = markdown.match(/^[ \t]*(?:[-*+][ \t]+)?(?:summary|\*\*summary\*\*)[ \t]*:[ \t]*(.+)$/im)?.[1].trim();
   return {
     status,
     summary: summary || body.slice(0, 300),
-    assumptions: additions,
+    assumptions: additions.filter(line => !EMPTY_ADDITION.test(line.trim())),
     ...(verification.length ? { verification } : {}),
     body,
     reportedAt,
@@ -123,17 +145,12 @@ export function parseResult(body: string, reportedAt: number): SquadSlotResult {
   };
 }
 
-export function validateResultSections(body: string, options?: { requireVerification?: boolean }): SquadSlotResult {
-  const parsed = parseResult(body, 0);
-  const markdown = stripFencedBlocks(body);
-  const headings = [...markdown.matchAll(/^ {0,3}(#{1,6})[ \t]+(.+)$/gm)];
-  if (!sectionLines(markdown, headings, ADDITIONS_HEADING).length) {
-    throw new Error('Include "## Unrequested Additions & Decisions" (write "None" if none).');
-  }
-  if (options?.requireVerification && parsed.status === 'done' && !parsed.verification?.length) {
-    throw new Error('Include non-empty "## Verification" with commands/tests run and concrete metrics.');
-  }
-  return parsed;
+export function parseResult(body: string, reportedAt: number): SquadSlotResult {
+  return readResult(body, reportedAt);
+}
+
+export function validateResultSections(body: string, options: { requireVerification?: boolean } = {}): SquadSlotResult {
+  return readResult(body, 0, options);
 }
 const mutableStateKeys = ['title','intent','invariants','contracts','criteria','openBlockers','activeGate'];
 
