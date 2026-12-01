@@ -29,6 +29,7 @@ tests.push("tests/execution-picker-browser-test.mjs");
 tests.push("tests/tool-translation-test.mjs", "tests/tool-translation-native-test.mjs");
 tests.push("tests/chat-stream-recovery-test.mjs", "tests/chat-stream-native-test.mjs", "tests/model-refresh-test.mjs");
 tests.push("tests/display-projector-test.mjs", "tests/display-adapters-test.mjs", "tests/display-schema-drift-test.mjs");
+tests.push("tests/windows-current-host-test.mjs", "tests/windows-gateway-transport-test.mjs");
 function heavy(args) {
   let program, command;
   if (process.platform === "win32") {

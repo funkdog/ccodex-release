@@ -72,8 +72,10 @@ export async function launchDesktop({
   home = process.env.CODEX_COPILOT_HOME || path.join(os.homedir(), ".codex-copilot"),
   arguments: args = [],
   inherited = process.env,
+  platform = process.platform,
   inspectOnly = false,
   inspectHost = inspectBackendHost,
+  inspectWindowsHost,
   start = spawn,
   preflight = run,
   selectRuntime = desktopSnapshot,
@@ -86,6 +88,11 @@ export async function launchDesktop({
   backend: injectedBackend,
 } = {}) {
   root = path.resolve(root);
+  if (args[0] === "--inspect-windows-host") {
+    if (args.length !== 1 || selection || inspectOnly) throw new Error("--inspect-windows-host is a standalone diagnostic.");
+    inspectWindowsHost ||= (await import("../platforms/windows/current-host.mjs")).inspectWindowsCurrentHost;
+    return inspectWindowsHost({ platform });
+  }
   selection ||= resolveDesktopMode({ arguments: args, inherited, legacyHome: home });
   args = selection.arguments;
   inspectOnly ||= selection.inspectOnly;
@@ -94,6 +101,14 @@ export async function launchDesktop({
   // and profile preparation below.
   if (selection.host === "current") {
     if (selection.mode !== "app-server-gateway") throw new Error("Current host requires gateway mode.");
+    if (platform === "win32") {
+      if (!inspectOnly || selection.prepareOnly || selection.activate || args.length)
+        throw Object.assign(new Error("Windows current-host activation is unvalidated. Run the standalone --inspect-windows-host diagnostic."),
+          { code: "WINDOWS_HOST_ACTIVATION_UNVALIDATED" });
+      inspectWindowsHost ||= (await import("../platforms/windows/current-host.mjs")).inspectWindowsCurrentHost;
+      return { ...inspectWindowsHost({ platform, appPath: selection.desktopApp }),
+        mode: selection.mode, instanceId: selection.id, configGeneration: selection.generation };
+    }
     const { handleCurrentHost } = await import("./desktop-current-host.mjs");
     return handleCurrentHost({ root, selection, inherited, inspectOnly, inspectHost,
       start: (executable, args, options) => startOwned(start, executable, args, options),
