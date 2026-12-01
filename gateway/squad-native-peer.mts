@@ -234,9 +234,9 @@ export function hasActiveNativeSubagents(rolloutPath: unknown, parentThreadId: s
   return false;
 }
 
-function workerMcpServerOverride(home?: string): Record<string, unknown> {
+function workerMcpServerOverride(home?: string, workerConnectionFile?: string): Record<string, unknown> {
   const serverScript = path.resolve(import.meta.dirname, "spine/mcp-server.mjs");
-  const candidates = [
+  const candidates = workerConnectionFile ? [workerConnectionFile] : [
     typeof home === "string" && path.isAbsolute(home) ? path.join(home, ".mycodex", "squad-worker-client.json") : undefined,
     process.env.CCODEX_GATEWAY_CONNECTION,
   ];
@@ -253,11 +253,12 @@ function workerMcpServerOverride(home?: string): Record<string, unknown> {
 
 /** Squad's explicit commands share transport with native host reads, without
  * depending on WorkItem or granting the P3 automatic dispatcher authority. */
-export function createSquadNativeHandler({ request, ownsThread, runExclusive, home }: {
+export function createSquadNativeHandler({ request, ownsThread, runExclusive, home, workerConnectionFile }: {
   request(method: string, params: Record<string, unknown>): Promise<unknown>;
   ownsThread(id: string): unknown;
   runExclusive<T>(id: string, action: () => Promise<T>): Promise<T>;
   home?: string;
+  workerConnectionFile?: string;
 }) {
   const receipts = new Map<string, { fingerprint: string; receipt: SquadNativeReceipt }>();
   const strippedThreads = new Set<string>();
@@ -356,7 +357,7 @@ export function createSquadNativeHandler({ request, ownsThread, runExclusive, ho
           "shell_environment_policy.set": { PATH: [path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter) },
           ...(p.reasoningEffort ? { model_reasoning_effort: p.reasoningEffort } : {}),
           ...(p.trusted !== undefined ? { [`projects.${JSON.stringify(p.cwd)}.trust_level`]: p.trusted ? "trusted" : "untrusted" } : {}),
-          ...(p.stripSquadTools ? { mcp_servers: { mycodex: workerMcpServerOverride(home) } } : {}) };
+          ...(p.stripSquadTools ? { mcp_servers: { mycodex: workerMcpServerOverride(home, workerConnectionFile) } } : {}) };
         if (p.sandbox !== undefined && p.sandbox !== inherited.sandbox) for (const key of Object.keys(config)) if (key.startsWith("sandbox_workspace_write.")) delete config[key];
         sent = true;
         const response = object(await request("thread/start", { cwd: p.cwd,
@@ -377,7 +378,7 @@ export function createSquadNativeHandler({ request, ownsThread, runExclusive, ho
         // model, effort and permission settings remain owned by that session.
         const loaded = object(await request("thread/loaded/list", {}));
         if (!Array.isArray(loaded.data) || !loaded.data.includes(ref.threadId) || needsStripResume) {
-          await request("thread/resume", { threadId: ref.threadId, ...(stripMcp ? { config: { mcp_servers: { mycodex: workerMcpServerOverride(home) } } } : {}) });
+          await request("thread/resume", { threadId: ref.threadId, ...(stripMcp ? { config: { mcp_servers: { mycodex: workerMcpServerOverride(home, workerConnectionFile) } } } : {}) });
         }
         if (stripMcp) strippedThreads.add(ref.threadId);
         sent = true;

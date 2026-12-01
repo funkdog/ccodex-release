@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { assertTypeScriptBuild } from "./typescript-state.mjs";
 const root = path.resolve(import.meta.dirname, ".."), mode = process.argv[2];
 const tests = ["spine-sources", "desktop-acceptance", "gateway-media", "spine-p2", "spine-native-tap", "spine-compressor", "spine-registry", "spine-mcp", "desktop-protected-start", "gateway-session-management", "session-contract", "typescript-build", "antigravity", "gemini-cli", "google-provider", "desktop-mode", "desktop-native-session", "desktop-cli-selector", "gateway-engines", "gateway-router", "gateway-protocol", "gateway-routed-stdio", "gateway-backend-stage", "copilot-provider", "copilot-provider-native", "desktop-current-host", "desktop-shortcut", "desktop-extension-files", "source-publication", "desktop-launch", "desktop-process"].map(name => `tests/${name}-test.mjs`);
-tests.push("tests/desktop-status-test.mjs");
+tests.push("tests/desktop-status-test.mjs", "tests/windows-pilot-gateway-test.mjs");
 tests.push("tests/configure-adapters-test.mjs", "tests/adapter-connection-test.mjs", "tests/mycodex-rc1-package-test.mjs");
 tests.push("tests/desktop-upgrade-continuity-test.mjs");
 tests.push("tests/desktop-repair-session-test.mjs", "tests/desktop-repair-exec-live-test.mjs");
@@ -29,6 +29,8 @@ tests.push("tests/execution-picker-browser-test.mjs");
 tests.push("tests/tool-translation-test.mjs", "tests/tool-translation-native-test.mjs");
 tests.push("tests/chat-stream-recovery-test.mjs", "tests/chat-stream-native-test.mjs", "tests/model-refresh-test.mjs");
 tests.push("tests/display-projector-test.mjs", "tests/display-adapters-test.mjs", "tests/display-schema-drift-test.mjs");
+tests.push("tests/windows-current-host-test.mjs", "tests/windows-gateway-transport-test.mjs");
+tests.push("tests/windows-desktop-pilot-test.mjs");
 function heavy(args) {
   let program, command;
   if (process.platform === "win32") {

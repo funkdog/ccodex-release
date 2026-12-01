@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type { LogPointer, LogRead, ReadLogParams } from "./contracts.mjs";
+import { syncParentDirectory } from "../file-durability.mjs";
 interface LogMetadata extends LogPointer { mtimeMs: number; ino: number; dev: number }
 
 const segment = /^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/;
@@ -84,8 +85,7 @@ export class SpilloverStore {
           try { fs.writeFileSync(metadata, JSON.stringify({ ...pointer, mtimeMs: stat.mtimeMs, ino: stat.ino, dev: stat.dev })); fs.fsyncSync(metadata); } finally { fs.closeSync(metadata); }
           // Atomic, exclusive completion marker: readers never see partial JSON.
           fs.linkSync(pending, `${file}.json`);
-          const directoryFd = fs.openSync(directory, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-          try { fs.fsyncSync(directoryFd); } finally { fs.closeSync(directoryFd); }
+          syncParentDirectory(directory, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
         } finally { fs.unlinkSync(pending); }
         return pointer;
       },

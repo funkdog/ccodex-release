@@ -30,19 +30,21 @@ export function resolveDesktopMode({
   let inspectOnly = false;
   let prepareOnly = false;
   let activate = false;
+  let windowsPilot = false;
   const seen = new Set();
   for (let index = 0; index < input.length; index++) {
     const arg = input[index];
     if (arg === "--") { args.push(...input.slice(index + 1)); break; }
     const option = typeof arg === "string" && arg.split("=")[0];
-    if (!["--config", "--instance", "--inspect-only", "--prepare-only", "--activate"].includes(option)) { args.push(arg); continue; }
+    if (!["--config", "--instance", "--inspect-only", "--prepare-only", "--activate", "--windows-pilot"].includes(option)) { args.push(arg); continue; }
     if (seen.has(option)) throw new Error(`Duplicate Desktop option: ${option}`);
     seen.add(option);
-    if (["--inspect-only", "--prepare-only", "--activate"].includes(option)) {
+    if (["--inspect-only", "--prepare-only", "--activate", "--windows-pilot"].includes(option)) {
       if (arg !== option) throw new Error(`${option} takes no value.`);
       if (option === "--inspect-only") inspectOnly = true;
       if (option === "--prepare-only") prepareOnly = true;
       if (option === "--activate") activate = true;
+      if (option === "--windows-pilot") windowsPilot = true;
       continue;
     }
     const value = arg.includes("=") ? arg.slice(option.length + 1) : input[++index];
@@ -52,6 +54,8 @@ export function resolveDesktopMode({
   }
   configFile = path.resolve(configFile);
   if ([inspectOnly, prepareOnly, activate].filter(Boolean).length > 1) throw new Error("Inspect, prepare and activate are separate operations.");
+  if (windowsPilot && (!activate || !seen.has("--config") || args.length))
+    throw new Error("Windows pilot requires --config <file> --activate --windows-pilot without extra application arguments.");
   if (!fs.existsSync(configFile)) {
     if (explicitConfig || instanceId || prepareOnly || activate) throw new Error(`Desktop configuration not found: ${configFile}`);
     return { mode: "provider-bridge", id: null, generation: null, configFile: null,
@@ -150,7 +154,7 @@ export function resolveDesktopMode({
   if (!selected) throw new Error(`Unknown Desktop instance: ${instanceId}`);
   if ((prepareOnly || activate) && selected.host !== "current") throw new Error("Prepare/activate options require the current Desktop host.");
   const generation = createHash("sha256").update(JSON.stringify(selected)).digest("hex");
-  return { ...selected, generation, configFile, arguments: args, inspectOnly, prepareOnly, activate };
+  return { ...selected, generation, configFile, arguments: args, inspectOnly, prepareOnly, activate, ...(windowsPilot ? { windowsPilot } : {}) };
 }
 
 /** Called under the existing per-profile launch lock; mode changes need a new profile. */

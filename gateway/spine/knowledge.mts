@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { syncParentDirectory } from "../file-durability.mjs";
 import type { KnowledgeOptions } from "./contracts.mjs";
 import type { MycodexKnowledgeCard, KnowledgeSource } from "./knowledge-contracts.mjs";
 import { privateDirectory } from "./storage.mjs";
@@ -60,7 +61,7 @@ export class KnowledgeService {
     try {
       if (fs.existsSync(outputFile)) { const file = fs.openSync(outputFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW); try { if (fs.fstatSync(file).size > 256 * 1024 || fs.readFileSync(file, "utf8") !== text) throw new Error("Knowledge revision already exists with different content."); } finally { fs.closeSync(file); } }
       else fs.linkSync(pending, outputFile);
-      const d = fs.openSync(this.library, fs.constants.O_RDONLY); try { fs.fsyncSync(d); } finally { fs.closeSync(d); }
+      syncParentDirectory(this.library);
       writeJson(recordFile, { card, hash, outputFile });
     } finally { fs.unlinkSync(pending); }
     return { saved: true, destination: "mycodex", id: card.id, revision: card.revision };

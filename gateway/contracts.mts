@@ -147,6 +147,7 @@ export interface GatewayConnection {
 }
 export interface ConnectionConfig {
   home: string; endpoint: string; token: string; generation: string; configGeneration?: string; frontend?: string; engines?: EngineConfig[];
+  transport?: "loopback-hmac";
   spine?: import("./spine/contracts.mjs").SpineRuntimeOptions;
 }
 export interface AcpOption { id: string; category: string; type: string; currentValue?: string; options?: AcpChoice[] }

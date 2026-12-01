@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { recoverDisplayItems } from "./display-projector.mjs";
+import { syncParentDirectory } from "./file-durability.mjs";
 
 const maxBytes = 8 * 1024 * 1024;
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -103,7 +104,6 @@ export class ThreadStore {
     finally { fs.closeSync(fd); }
     try { fs.renameSync(pending, file); }
     finally { fs.rmSync(pending, { force: true }); }
-    const directoryFd = fs.openSync(this.directory, "r");
-    try { fs.fsyncSync(directoryFd); } finally { fs.closeSync(directoryFd); }
+    syncParentDirectory(this.directory);
   }
 }

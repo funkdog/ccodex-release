@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { readJson, writeJson } from "./io.mjs";
 import { privateDirectory } from "./storage.mjs";
+import { syncParentDirectory } from "../file-durability.mjs";
 import type { SquadLiteRecord } from "./squad-lite.mjs";
 export type LedgerEntryKind = "assign" | "handoff" | "review" | "blocked" | "note" | "system_fallback";
 export interface SquadLedgerEntry {
@@ -41,5 +42,5 @@ export function saveLedger(home: string, record: SquadLiteRecord, ledger: SquadL
   if (fs.existsSync(issue) && !fs.lstatSync(issue).isFile()) throw new Error("Unsafe ISSUE.md.");
   const fd = fs.openSync(pending, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
   try { fs.writeFileSync(fd, renderIssue(record, ledger)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  try { fs.renameSync(pending, issue); const directoryFd = fs.openSync(path.dirname(issue), fs.constants.O_RDONLY); try { fs.fsyncSync(directoryFd); } finally { fs.closeSync(directoryFd); } } finally { if (fs.existsSync(pending)) fs.unlinkSync(pending); }
+  try { fs.renameSync(pending, issue); syncParentDirectory(path.dirname(issue)); } finally { if (fs.existsSync(pending)) fs.unlinkSync(pending); }
 }

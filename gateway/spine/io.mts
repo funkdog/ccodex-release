@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import type { CommandSpec } from "./contracts.mjs";
 import { privateDirectory } from "./storage.mjs";
+import { syncParentDirectory } from "../file-durability.mjs";
 
 export function readJson(file: string, maxBytes = 2 * 1024 * 1024, { privateFile = false } = {}): unknown {
   if (!path.isAbsolute(file)) throw new Error("Configured data path must be absolute.");
@@ -24,7 +25,7 @@ export function writeJson(file: string, value: unknown) {
   const bytes = JSON.stringify(value); if (Buffer.byteLength(bytes) > 2 * 1024 * 1024) throw new Error("Spine state exceeds limit.");
   const pending = `${file}.${randomUUID()}.pending`, fd = fs.openSync(pending, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
   try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  try { fs.renameSync(pending, file); const d = fs.openSync(directory, fs.constants.O_RDONLY); try { fs.fsyncSync(d); } finally { fs.closeSync(d); } }
+  try { fs.renameSync(pending, file); syncParentDirectory(directory); }
   finally { if (fs.existsSync(pending)) fs.unlinkSync(pending); }
 }
 export function redact(value: string) {

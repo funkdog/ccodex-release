@@ -6,18 +6,25 @@ import { spawn } from "node:child_process";
 import { RpcPeer } from "./rpc-peer.mjs";
 import { readMessages, writeMessage } from "./ipc.mjs";
 
-export function nativeEnvironment(inherited: NodeJS.ProcessEnv) {
+export function nativeEnvironment(inherited: NodeJS.ProcessEnv, platform = process.platform) {
   const env = { ...inherited };
-  for (const name of Object.keys(env)) if (/^CCODEX_(?:GATEWAY_|NATIVE_|ROUTER_)/.test(name) ||
-    ["CODEX_CLI_PATH", "CODEX_APP_SERVER_FORCE_CLI", "ELECTRON_RUN_AS_NODE", "NODE_OPTIONS"].includes(name)) delete env[name];
+  for (const name of Object.keys(env)) {
+    const key = platform === "win32" ? name.toUpperCase() : name;
+    if (/^CCODEX_(?:GATEWAY_|NATIVE_|ROUTER_)/.test(key) ||
+      ["CODEX_CLI_PATH", "CODEX_APP_SERVER_FORCE_CLI", "ELECTRON_RUN_AS_NODE", "NODE_OPTIONS"].includes(key)) delete env[name];
+  }
   return env; // In particular CODEX_HOME, HOME and native account state stay intact.
 }
 
 export function validateNativeCommand(executable: string | undefined, inherited = process.env) {
   if (typeof executable !== "string" || !path.isAbsolute(executable) || !fs.statSync(executable).isFile()) throw new Error("An absolute original Codex CLI executable is required.");
-  const actual = fs.realpathSync(executable);
-  if (inherited.CODEX_CLI_PATH && fs.existsSync(inherited.CODEX_CLI_PATH) && actual === fs.realpathSync(inherited.CODEX_CLI_PATH)) throw new Error("Native CLI cannot point back to the gateway shim.");
-  if (inherited.CCODEX_ROUTER_DEPTH) throw new Error("Recursive native gateway invocation refused.");
+  const windows = process.platform === "win32";
+  const equivalentPath = (file: string) => windows ? fs.realpathSync(file).toLowerCase() : fs.realpathSync(file);
+  const actual = equivalentPath(executable);
+  const settings = Object.entries(inherited);
+  const named = (key: string) => settings.filter(([name]) => (windows ? name.toUpperCase() : name) === key).map(([, value]) => value);
+  if (named("CODEX_CLI_PATH").some(shim => shim && fs.existsSync(shim) && actual === equivalentPath(shim))) throw new Error("Native CLI cannot point back to the gateway shim.");
+  if (named("CCODEX_ROUTER_DEPTH").some(Boolean)) throw new Error("Recursive native gateway invocation refused.");
   return executable;
 }
 

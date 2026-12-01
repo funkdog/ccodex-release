@@ -24,7 +24,8 @@ export function readRoutingConnection(file: string | undefined, { isolateSpine =
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 256 * 1024 || (process.platform !== "win32" && (stat.mode & 0o077))) throw new Error("Invalid private gateway connection file.");
   const config = JSON.parse(fs.readFileSync(file, "utf8"));
   if (!path.isAbsolute(config.home || "") || typeof config.token !== "string" || config.token.length < 16 ||
-      typeof config.endpoint !== "string" || typeof config.generation !== "string") throw new Error("Invalid routing connection metadata.");
+      typeof config.endpoint !== "string" || typeof config.generation !== "string" ||
+      (config.transport !== undefined && config.transport !== "loopback-hmac")) throw new Error("Invalid routing connection metadata.");
   try { validateSpineOptions(config.spine); }
   catch (cause) {
     if (!isolateSpine) throw cause;
@@ -133,7 +134,9 @@ export async function runRoutedStdio({ args = process.argv.slice(2), env = proce
       void (async () => {
         const { createNativeHostPeer } = await import("./native-host-peer.mjs");
         if (router.closed) return;
-        host = createNativeHostPeer(config, native, ownsThread, warn, { runExclusive: (id, operation) => router.withNativeThread(id, operation),
+        host = createNativeHostPeer(config, native, ownsThread, warn, {
+          workerConnectionFile: config.transport === "loopback-hmac" ? path.join(path.dirname(env.CCODEX_GATEWAY_CONNECTION!), "squad-worker-client.json") : undefined,
+          runExclusive: (id, operation) => router.withNativeThread(id, operation),
           switchExecution: (id, model) => router.switchExecution(id, model),
           squadRequest: (method, params) => router.squadRequest(method, params) });
         await host.start();
@@ -145,7 +148,9 @@ export async function runRoutedStdio({ args = process.argv.slice(2), env = proce
     onNativeClose: () => { failure = true; close(); },
     connectGateway: async () => {
       const current = readRoutingConnection(env.CCODEX_GATEWAY_CONNECTION, { isolateSpine: true });
-      if (current.generation !== config.generation || current.token !== config.token || current.home !== config.home) throw new Error("Gateway configuration changed; reconnect during the scheduled client restart.");
+      if (current.generation !== config.generation || current.token !== config.token || current.home !== config.home ||
+          current.transport !== config.transport || (config.transport === "loopback-hmac" && current.endpoint !== config.endpoint))
+        throw new Error("Gateway configuration changed; reconnect during the scheduled client restart.");
       let socket!: Socket;
       const peer = new RpcPeer(message => writeMessage(socket, message));
       socket = await connectGateway(current, message => peer.receive(message));

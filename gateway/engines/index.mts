@@ -18,9 +18,12 @@ const definitions = new Map<string, { package: string; entry: string }>([
   ["github-copilot", { package: "@github/copilot-sdk", entry: "dist/index.js" }],
 ]);
 
-export function cliEnvironment(inherited = process.env) {
+export function cliEnvironment(inherited = process.env, platform = process.platform) {
   const env = { ...inherited };
-  for (const name of Object.keys(env)) if (/^(?:CODEX_|CCODEX_|ELECTRON_|NODE_REPL_|SKY_CUA_|BROWSER_USE_)/.test(name) || name === "NODE_OPTIONS") delete env[name];
+  for (const name of Object.keys(env)) {
+    const key = platform === "win32" ? name.toUpperCase() : name;
+    if (/^(?:CODEX_|CCODEX_|ELECTRON_|NODE_REPL_|SKY_CUA_|BROWSER_USE_)/.test(key) || key === "NODE_OPTIONS") delete env[name];
+  }
   return env;
 }
 
