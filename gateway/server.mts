@@ -1,6 +1,6 @@
 import "../tools/typescript-runtime.mjs";
 import { assertTypeScriptBuild } from "../tools/typescript-state.mjs";
-import type { EngineAdapter, GatewayConnection } from "./contracts.mjs";
+import type { ConnectionConfig, EngineAdapter, GatewayConnection } from "./contracts.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import net from "node:net";
@@ -16,7 +16,9 @@ import type { ResolveDispatchAuthority, VerifyDispatchResources } from "./spine/
 
 assertTypeScriptBuild(path.resolve(import.meta.dirname, ".."));
 
-export async function startGateway({ home, endpoint, token, generation, runtimeGeneration, engines, defaultEngine, idleTimeoutMs = 0, onIdle, onRetire, spine: spineOptions, dispatchAuthority, verifyDispatchResources }: { home: string; endpoint: string; token: string; generation: string; runtimeGeneration?: string; engines: Map<string, EngineAdapter>; defaultEngine: string | null; idleTimeoutMs?: number; onIdle?: () => void; onRetire?: () => void; spine?: SpineRuntimeOptions; dispatchAuthority?: ResolveDispatchAuthority; verifyDispatchResources?: VerifyDispatchResources }) {
+export async function startGateway({ home, endpoint, token, generation, transport, connectionDirectory, runtimeGeneration, engines, defaultEngine, idleTimeoutMs = 0, onIdle, onRetire, spine: spineOptions, dispatchAuthority, verifyDispatchResources }: Pick<ConnectionConfig, "home" | "endpoint" | "token" | "generation" | "transport"> & { connectionDirectory?: string; runtimeGeneration?: string; engines: Map<string, EngineAdapter>; defaultEngine: string | null; idleTimeoutMs?: number; onIdle?: () => void; onRetire?: () => void; spine?: SpineRuntimeOptions; dispatchAuthority?: ResolveDispatchAuthority; verifyDispatchResources?: VerifyDispatchResources }) {
+  const loopback = transport === "loopback-hmac";
+  if (loopback && (!connectionDirectory || !path.isAbsolute(connectionDirectory))) throw new Error("Loopback gateway requires a private connection directory.");
   const connections = new Set<GatewayConnection & { socket: net.Socket }>();
   const desktopClients = new Map<GatewayConnection, number>();
   const spineChanged = (kind: string) => { for (const connection of connections) if (connection.initialized && connection.role === "default") { try { connection.send({ method: "diy/spine/changed", params: { kind, at: Date.now(), activeTasks: spine?.activeTasks ?? 0 } }); } catch { connection.socket.destroy(); } } };
@@ -28,6 +30,7 @@ export async function startGateway({ home, endpoint, token, generation, runtimeG
   let squads: import("./spine/squad-service.mjs").SquadService | undefined;
   const spineCapabilities = new Set<Capability>(["status:read", "logs:read", "radar:read", "radar:write", "daily:read", "vault:write", "host:read", "work:read", "work:write"]);
   let closing = false;
+  let ready = false;
   let closeTask: Promise<void> | undefined;
   let retiring = false;
   let workspaceDiagnostic: string | undefined;
@@ -42,10 +45,10 @@ export async function startGateway({ home, endpoint, token, generation, runtimeG
     idleTimer.unref();
   };
   const server = net.createServer(socket => {
-    if (closing) { socket.destroy(); return; }
+    if (closing || (loopback && !ready)) { socket.destroy(); return; }
     clearTimeout(idleTimer);
     const connectionAbort = new AbortController();
-    const connection = attachConnection(socket, { token, generation, traceToken: nativeTraceToken(token, generation), hostToken: nativeHostToken(token, generation), workerToken: squadWorkerToken(token, generation),
+    const connection = attachConnection(socket, { token, generation, transport, traceToken: nativeTraceToken(token, generation), hostToken: nativeHostToken(token, generation), workerToken: squadWorkerToken(token, generation),
       handle: (method, params, connection) => {
         if (method === "gateway/retireIfIdle") {
           const p = params as unknown as Record<string, unknown>;
@@ -115,11 +118,16 @@ export async function startGateway({ home, endpoint, token, generation, runtimeG
     connection.socket = socket;
     connections.add(connection);
   });
-  // Owning the single stable instance socket precedes all persistence writes.
-  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(endpoint, resolve); });
+  // Bind the listener before any persistence writes. For loopback the kernel
+  // selects and binds the port in one operation, with no probe-and-rebind gap.
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(loopback ? { host: "127.0.0.1", port: 0, exclusive: true } : { path: endpoint }, resolve);
+  });
+  if (loopback) endpoint = `127.0.0.1:${(server.address() as net.AddressInfo).port}`;
   const started: EngineAdapter[] = [];
   try {
-    fs.chmodSync(endpoint, 0o600);
+    if (!loopback && process.platform !== "win32") fs.chmodSync(endpoint, 0o600);
     const store = new ThreadStore(path.join(home, "gateway", "threads"));
     protocol = new GatewayProtocol({ store, engines, defaultEngine, home,
       onThreadDeleted: id => squads?.reconcileDeleted([id]) ?? Promise.resolve(),
@@ -151,9 +159,11 @@ export async function startGateway({ home, endpoint, token, generation, runtimeG
           const result = await clients[0][0].request("mycodex/desktop/open_thread", { threadId: thread.id, anchorThreadId }, AbortSignal.timeout(5000)) as { opened?: boolean; reason?: string };
           return { opened: result?.opened === true, ...(typeof result?.reason === 'string' ? { reason: result.reason.slice(0, 400) } : {}) };
         });
-        service.clientFile = path.join(home, ".mycodex", "squad-client.json");
-        writeJson(service.clientFile, { home, endpoint, token, generation });
-        writeJson(path.join(home, ".mycodex", "squad-worker-client.json"), { home, endpoint, token: squadWorkerToken(token, generation), generation, spine: { mcp: true } });
+        const clientDirectory = loopback ? connectionDirectory! : path.join(home, ".mycodex");
+        const binding = { home, endpoint, generation, ...(transport ? { transport } : {}) };
+        service.clientFile = path.join(clientDirectory, "squad-client.json");
+        writeJson(service.clientFile, { ...binding, token });
+        writeJson(path.join(clientDirectory, "squad-worker-client.json"), { ...binding, token: squadWorkerToken(token, generation), spine: { mcp: true } });
         service.start();
         await service.reconcileDeleted(store.deleted.keys());
         for (const method of ["list", "catalog", "create", "add", "create_member", "remove", "dissolve", "dispatch", "summarize", "report", "rebind", "roles", "ledger", "post", "resume_hops", "fallback", "promote_member"] as const)
@@ -216,8 +226,9 @@ export async function startGateway({ home, endpoint, token, generation, runtimeG
       });
     } catch { console.error("MyCodex Spine is unavailable; optional data was preserved and session routing continues."); }
   } catch (cause) { const error = cause instanceof Error ? cause : new Error(String(cause)); for (const engine of started) await engine.close?.(); await new Promise<void>(resolve => server.close(() => resolve())); throw error; }
+  ready = true;
   idle();
-  return { protocol, spine, work, dispatch, close() { return closeTask ??= (async () => {
+  return { endpoint, protocol, spine, work, dispatch, close() { return closeTask ??= (async () => {
     closing = true;
     // Stop accepting reconnecting native peers before any asynchronous teardown.
     const serverClosed = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

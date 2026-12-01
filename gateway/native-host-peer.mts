@@ -26,9 +26,9 @@ async function accountIdentity(native: NativePeer, timeoutMs = 5000) {
 /** Reverse channel over the existing native peer. Delivery needs both a
  * frontend mutation guard and a fresh gateway authority confirmation. */
 export function createNativeHostPeer(config: ConnectionConfig, native: NativePeer, ownsThread: (id: string) => unknown, warn: (message: string) => void = () => {},
-  { runExclusive, squadRequest, switchExecution }: { runExclusive?: <T>(threadId: string, operation: () => Promise<T>) => Promise<T>;
+  { runExclusive, squadRequest, switchExecution, workerConnectionFile }: { runExclusive?: <T>(threadId: string, operation: () => Promise<T>) => Promise<T>;
     switchExecution?: (threadId: string, model: string) => Promise<unknown>;
-    squadRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> } = {}) {
+    squadRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown>; workerConnectionFile?: string } = {}) {
   const runtimeId = randomUUID(), hostId = `local:${digest(config.home).slice(0, 32)}`;
   let socket: Socket | undefined, peer: RpcPeer | undefined, stopped = false, starting: Promise<void> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined, retry = 0, connected = false, warned = false;
@@ -43,7 +43,7 @@ export function createNativeHostPeer(config: ConnectionConfig, native: NativePee
     }
   };
   const deliveries = new Map<string, { fingerprint: string; receipt: HostDeliveryReceipt }>();
-  const squad = squadRequest && runExclusive ? createSquadNativeHandler({ request: squadRequest, ownsThread, runExclusive, home: config.home }) : undefined;
+  const squad = squadRequest && runExclusive ? createSquadNativeHandler({ request: squadRequest, ownsThread, runExclusive, home: config.home, workerConnectionFile }) : undefined;
   const deliver = async (p: Record<string, unknown>, ref: HostThreadRef, channel: RpcPeer) => {
     if (typeof p.requestId !== "string" || !/^[a-f0-9]{64}$/.test(p.requestId) || typeof p.message !== "string" || !p.message.trim() || Buffer.byteLength(p.message) > 16384 ||
       typeof p.workspace !== "string" || !path.isAbsolute(p.workspace) || p.workspace.length > 4096) throw new Error("Invalid host delivery.");

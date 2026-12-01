@@ -2,6 +2,7 @@ import "../tools/typescript-runtime.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { syncParentDirectory } from "./file-durability.mjs";
 
 export interface ClaudeApiProfile { schemaVersion: 1; baseUrl?: string; model?: string }
 function directory(home: string, create = false) {
@@ -40,8 +41,7 @@ function write(file: string, bytes: string) {
   try {
     try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     fs.renameSync(pending, file);
-    const directory = fs.openSync(path.dirname(file), "r");
-    try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+    syncParentDirectory(path.dirname(file));
   } finally { fs.rmSync(pending, { force: true }); }
 }
 export function writeClaudeApiProfile(home: string, settings: { baseUrl?: string; model?: string }, apiKey: string) {

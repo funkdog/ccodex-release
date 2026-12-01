@@ -2,6 +2,7 @@ import "../tools/typescript-runtime.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { syncParentDirectory } from "./file-durability.mjs";
 import type { ApprovalMode } from "./contracts.mjs";
 
 const modes: ApprovalMode[] = ["ask", "read-only", "auto", "deny"];
@@ -46,8 +47,7 @@ export class ApprovalPreferences {
     try {
       try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
       fs.renameSync(pending, this.file);
-      const directory = fs.openSync(path.dirname(this.file), "r");
-      try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+      syncParentDirectory(path.dirname(this.file));
       this.value = next;
     } finally { fs.rmSync(pending, { force: true }); }
   }
