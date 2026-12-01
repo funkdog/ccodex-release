@@ -133,7 +133,8 @@ export async function runRoutedStdio({ args = process.argv.slice(2), env = proce
       void (async () => {
         const { createNativeHostPeer } = await import("./native-host-peer.mjs");
         if (router.closed) return;
-        host = createNativeHostPeer(config, native, ownsThread, warn, { runExclusive: (id, operation) => router.withNativeThread(id, operation),
+        host = createNativeHostPeer(config, native, ownsThread, warn, { nativeExecutable: executable,
+          runExclusive: (id, operation) => router.withNativeThread(id, operation),
           switchExecution: (id, model) => router.switchExecution(id, model),
           squadRequest: (method, params) => router.squadRequest(method, params) });
         await host.start();
