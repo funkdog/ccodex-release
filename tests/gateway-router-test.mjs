@@ -3,8 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { Writable } from "node:stream";
+import { finished } from "node:stream/promises";
 import test from "node:test";
 import { AppServerRouter } from "../gateway/router.mjs";
+import { maxNativeResponseFrame, writeMessage } from "../gateway/ipc.mjs";
 import { RpcPeer } from "../gateway/rpc-peer.mjs";
 import { ThreadStore, readThreadOwnership } from "../gateway/state.mjs";
 import { GatewayProtocol, pinnedSectionId } from "../gateway/protocol.mjs";
@@ -40,6 +43,57 @@ async function fixture(t, { nativeHandler, gatewayHandler, ownsThread = id => id
   await router.receive(init);
   return { router, native, gateway, output, request, connects: () => connects };
 }
+
+test("Desktop routes normal success and error replies behind a blocked 17 MiB native history", async t => {
+  const text = "h".repeat(17 * 1024 * 1024);
+  const responses = [];
+  let releaseHistory;
+  const output = new Writable({
+    write(chunk, encoding, done) {
+      const reply = JSON.parse(chunk.toString());
+      responses.push(reply);
+      if (reply.id === 1) releaseHistory = done;
+      else done();
+    },
+  });
+  const nativeError = { code: -32602, message: "Invalid fixture settings" };
+  const native = peer(message => {
+    if (message.method === "thread/resume") return { result: { thread: { id: message.params.threadId,
+      turns: [{ id: "turn-1", items: [{ type: "agentMessage", id: "message-1", text }] }] } } };
+    if (message.params.invalid) return { error: nativeError };
+    return { result: { model: "fixture" } };
+  });
+  const router = new AppServerRouter({ native, ownsThread: () => false, cursorSecret: secret,
+    connectGateway: async () => { throw new Error("Unexpected gateway discovery"); },
+    send: message => writeMessage(output, message, undefined, maxNativeResponseFrame) });
+  t.after(async () => { output.destroy(); await router.close(); });
+  await router.receive({ id: 0, method: "initialize", params: {} });
+  const resume = id => router.receive({ id, method: "thread/resume", params: { threadId: "history", excludeTurns: false } });
+  await resume(1);
+  assert.equal(typeof releaseHistory, "function");
+  const historyBytes = output.writableLength;
+  assert.ok(historyBytes > 16 * 1024 * 1024);
+
+  const settled = await Promise.allSettled([
+    router.receive({ id: 2, method: "config/read", params: {} }),
+    router.receive({ id: 3, method: "config/read", params: { invalid: true } }),
+    resume(4),
+  ]);
+  assert.deepEqual(responses.map(reply => reply.id), [0, 1], "the destination still holds the history write");
+  const pendingBytes = output.writableLength;
+  releaseHistory();
+  await resume(5);
+  output.end();
+  await finished(output);
+
+  assert.deepEqual(responses.map(reply => reply.id), [0, 1, 2, 3, 4, 5]);
+  assert.deepEqual(settled.map(reply => reply.status), ["fulfilled", "fulfilled", "fulfilled"]);
+  assert.ok(pendingBytes > historyBytes && pendingBytes < historyBytes + 1024);
+  assert.deepEqual(responses[2].result, { model: "fixture" });
+  assert.deepEqual(responses[3].error, nativeError);
+  assert.match(responses[4].error?.message ?? "", /large.*pending/i);
+  assert.equal(responses[5].result.thread.turns[0].items[0].text.length, text.length);
+});
 
 test("optional native host starts after successful initialize even when Desktop omits initialized, and never starts twice", async t => {
   let starts = 0;

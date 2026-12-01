@@ -1,5 +1,7 @@
 import type { Socket } from "node:net";
 import { createHash, randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import type { ConnectionConfig } from "./contracts.mjs";
 import type { RpcPeer as NativePeer } from "./rpc-peer.mjs";
 import { RpcPeer } from "./rpc-peer.mjs";
@@ -16,6 +18,27 @@ const object = (value: unknown): Record<string, unknown> => {
   return value as Record<string, unknown>;
 };
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+const run = promisify(execFile);
+const macCliPath = "/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+
+async function desktopFrontendPid(nativeExecutable?: string) {
+  const parentPid = process.ppid;
+  if (process.platform !== "darwin" || !nativeExecutable?.endsWith(`.app${macCliPath}`)) return parentPid;
+  const app = nativeExecutable.slice(0, -macCliPath.length);
+  try {
+    // Mac Desktop may launch the router through a framework helper. The UI
+    // attaches to the main app, so require that exact bundle in the ancestry.
+    const { stdout } = await run("/bin/ps", ["-ww", "-axo", "pid=,ppid=,comm="], { timeout: 2000 });
+    const processes = stdout.split("\n").map(line => /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line));
+    const parent = processes.find(row => Number(row?.[1]) === parentPid);
+    if (parent?.[3].startsWith(`${app}/Contents/Frameworks/`) && process.ppid === parentPid) {
+      const appPid = Number(parent[2]);
+      if (processes.some(row => Number(row?.[1]) === appPid && row?.[3] === `${app}/Contents/MacOS/ChatGPT`)) return appPid;
+    }
+  } catch { /* Optional process inspection may fail; retain direct-parent registration. */ }
+  return parentPid;
+}
+
 async function accountIdentity(native: NativePeer, timeoutMs = 5000) {
   const response = object(await native.request("account/read", { refreshToken: false }, { timeoutMs }));
   const account = response.account == null ? null : object(response.account);
@@ -26,7 +49,8 @@ async function accountIdentity(native: NativePeer, timeoutMs = 5000) {
 /** Reverse channel over the existing native peer. Delivery needs both a
  * frontend mutation guard and a fresh gateway authority confirmation. */
 export function createNativeHostPeer(config: ConnectionConfig, native: NativePeer, ownsThread: (id: string) => unknown, warn: (message: string) => void = () => {},
-  { runExclusive, squadRequest, switchExecution }: { runExclusive?: <T>(threadId: string, operation: () => Promise<T>) => Promise<T>;
+  { nativeExecutable, runExclusive, squadRequest, switchExecution }: { nativeExecutable?: string;
+    runExclusive?: <T>(threadId: string, operation: () => Promise<T>) => Promise<T>;
     switchExecution?: (threadId: string, model: string) => Promise<unknown>;
     squadRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> } = {}) {
   const runtimeId = randomUUID(), hostId = `local:${digest(config.home).slice(0, 32)}`;
@@ -172,9 +196,11 @@ export function createNativeHostPeer(config: ConnectionConfig, native: NativePee
         if (stopped) { channelSocket.destroy(); currentChannel.close(); return; }
         await currentChannel.request("initialize", { clientInfo: { name: "mycodex_native_host", version: "1" } }, { timeoutMs: 5000 });
         // Model handoff does not depend on the optional Squad capability.
+        const frontendPid = squad || switchExecution ? await desktopFrontendPid(nativeExecutable) : undefined;
+        if (stopped) return;
         await currentChannel.request("gateway/host/register", { runtimeId, hostId, ...identity, canDeliver: Boolean(runExclusive),
           ...(squad ? { canSquad: true } : {}), ...(switchExecution ? { canSwitch: true } : {}),
-          ...(squad || switchExecution ? { frontendPid: process.ppid } : {}) }, { timeoutMs: 5000 });
+          ...(frontendPid === undefined ? {} : { frontendPid }) }, { timeoutMs: 5000 });
         connected = true; retry = 0; warned = false;
         await flushDeletions();
       } catch {

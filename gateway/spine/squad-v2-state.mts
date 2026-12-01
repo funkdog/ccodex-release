@@ -63,11 +63,11 @@ export function projectBrief(state: SquadStateRecord, slot: SquadSlotRecord, tas
     section(options ? 'Inputs & References' : 'Artifacts / Diff References', bullets(references)) +
     section('Peer Read-Only Worktrees', bullets(peers)) +
     (!clean && !incremental
-      ? section('Execution Ownership', 'Main defines the outcome, criteria and boundaries; you choose How. Verify against the contract and report evidence or blockers.')
+      ? section('Execution Ownership', 'Main defines the outcome, criteria and boundaries; you choose How and own call-site/test discovery and module structure in this workspace. Verify against the contract and report concrete evidence or blockers.')
       : '') +
     section('Workspace Boundaries', boundaries.join('\n')) +
     section('Write Boundary / Touches', touches) +
-    section('Delivery', 'Write .mycodex/result.md with status: done | blocked | escalate, summary, Changes & Verification, and Assumptions & Trade-offs. Use the optional ## Deliverables heading for typed MR, issue, report or attachment references (for example, - [report] review.md | ./review.md). The kernel automatically collects Git commits, branches and changed files.' + deliveryCheck + ' Stop after delivery.');
+    section('Delivery', 'Write .mycodex/result.md with status: done | blocked | escalate, summary, ## Verification (commands/tests run and concrete metrics), and ## Unrequested Additions & Decisions (settings, thresholds or behaviors chosen beyond STATE.contracts/task, plus any blocking decisions; write "None" if none, never scope/deployment disclaimers). Use the optional ## Deliverables heading for typed MR, issue, report or attachment references (for example, - [report] review.md | ./review.md). The kernel automatically collects Git commits, branches and changed files.' + deliveryCheck + ' Stop after delivery.');
 }
 
 function quoteCheckPath(value: string): string {
@@ -75,29 +75,82 @@ function quoteCheckPath(value: string): string {
   return "'" + value.replaceAll("'", process.platform === 'win32' ? "''" : "'\\''") + "'";
 }
 
-export function parseResult(body: string, reportedAt: number): SquadSlotResult {
+const ADDITIONS_HEADING = /^(?:Unrequested\s+Additions(?:\s*&\s*Decisions)?|Assumptions\s*&\s*Trade-offs|额外设定(?:与待决项)?|我加的(?:设定)?|关键假设与取舍|假设与取舍)/i;
+const VERIFICATION_HEADING = /^(?:(?:Changes\s*&\s*)?Verification|验证(?:证据|结果)?)$/i;
+const EMPTY_ADDITION = /^(?:[-*+•]\s*)?(?:none|n\/a|nil|无|没有|暂无|无需)[。.!！]?$/i;
+const EMPTY_VERIFICATION = /^(?:(?:[-*+•]|\d+[.)])\s+)?(?:\*{1,2}|`)?(?:tbd|todo|pending|not (?:run|tested|applicable)|none|n\/a|nil|待定|待验证|未运行|未验证|无|暂无)(?:\*{1,2}|`)?[。.!！]?$/i;
+
+function receiptLines(body: string) {
+  const content = body.replace(/\r\n?/g, '\n').split('\n');
   let fence = '';
-  const markdown = body.replace(/\r\n?/g, '\n').split('\n').map(line => {
+  // Keep fence contents available as verification, while excluding them
+  // from the status and heading scans.
+  const outside = content.map((line, index) => {
     const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     if (fence) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = '';
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
+        fence = '';
+        content[index] = '';
+      }
       return '';
     }
     if (!marker) return line;
     fence = marker[1];
+    content[index] = '';
     return '';
-  }).join('\n');
+  });
+  return { content, outside };
+}
+
+type ReceiptHeading = { line: number; level: number; title: string };
+function sectionLines(lines: string[], headings: ReceiptHeading[], pattern: RegExp): string[] {
+  const start = headings.findIndex(heading => pattern.test(heading.title));
+  if (start < 0) return [];
+  const { line, level } = headings[start];
+  const end = headings.slice(start + 1).find(heading => heading.level <= level)?.line;
+  return lines.slice(line + 1, end).map(line => line.trimEnd()).filter(line => Boolean(line.trim()));
+}
+
+function readResult(body: string, reportedAt: number, validation?: { requireVerification?: boolean }): SquadSlotResult {
+  const { content, outside } = receiptLines(body);
+  const markdown = outside.join('\n');
   const status = markdown.match(/^[ \t]*(?:[-*+][ \t]+)?(?:status|\*\*status\*\*)[ \t]*:[ \t]*(['"]?)(done|blocked|escalate)\1[ \t]*$/im)?.[2]
     .toLowerCase() as SquadSlotResult['status'] | undefined;
   if (!status) throw new Error('Result requires status: done, blocked, or escalate.');
-  const headings = [...markdown.matchAll(/^ {0,3}(#{1,6})[ \t]+(.+)$/gm)];
-  const start = headings.findIndex(heading => /^(?:Assumptions\s*&\s*Trade-offs|关键假设与取舍|假设与取舍)/i.test(heading[2]));
-  const assumptions = start < 0 ? [] : markdown.slice(
-    headings[start].index + headings[start][0].length,
-    headings.slice(start + 1).find(heading => heading[1].length <= headings[start][1].length)?.index,
-  ).trim().split('\n').filter(line => Boolean(line.trim()));
+  const headings: ReceiptHeading[] = [];
+  outside.forEach((line, index) => {
+    const heading = line.match(/^ {0,3}(#{1,6})[ \t]+(.+)$/);
+    if (!heading) return;
+    headings.push({ line: index, level: heading[1].length, title: heading[2].replace(/[ \t]+#+[ \t]*$/, '').trim() });
+    content[index] = '';
+  });
+  const additions = sectionLines(outside, headings, ADDITIONS_HEADING);
+  const verification = sectionLines(content, headings, VERIFICATION_HEADING)
+    .filter(line => !EMPTY_VERIFICATION.test(line.trim())).slice(0, 12);
+  if (validation && !additions.length) {
+    throw new Error('Include "## Unrequested Additions & Decisions" (write "None" if none).');
+  }
+  if (validation?.requireVerification && status === 'done' && !verification.length) {
+    throw new Error('Include non-empty "## Verification" with commands/tests run and concrete metrics.');
+  }
   const summary = markdown.match(/^[ \t]*(?:[-*+][ \t]+)?(?:summary|\*\*summary\*\*)[ \t]*:[ \t]*(.+)$/im)?.[1].trim();
-  return { status, summary: summary || body.slice(0, 300), assumptions, body, reportedAt, deliverables: extractDeliverables(body) };
+  return {
+    status,
+    summary: summary || body.slice(0, 300),
+    assumptions: additions.filter(line => !EMPTY_ADDITION.test(line.trim())),
+    ...(verification.length ? { verification } : {}),
+    body,
+    reportedAt,
+    deliverables: extractDeliverables(body),
+  };
+}
+
+export function parseResult(body: string, reportedAt: number): SquadSlotResult {
+  return readResult(body, reportedAt);
+}
+
+export function validateResultSections(body: string, options: { requireVerification?: boolean } = {}): SquadSlotResult {
+  return readResult(body, 0, options);
 }
 const mutableStateKeys = ['title','intent','invariants','contracts','criteria','openBlockers','activeGate'];
 
@@ -303,6 +356,8 @@ export function compactSquadPayload(raw: unknown): unknown {
         ...(Object.hasOwn(result, "status") ? { status: result.status } : {}),
         ...(Object.hasOwn(result, "summary") ? { summary: result.summary } : {}),
         ...(Object.hasOwn(result, "assumptions") ? { assumptions: result.assumptions } : {}),
+        ...(Array.isArray(result.verification) && result.verification.length
+          ? { verification: result.verification.slice(0, 6).map(v => String(v).slice(0, 200)) } : {}),
         ...(result.criteriaMet ? { criteriaMet: result.criteriaMet } : {}),
         ...(result.autoSynthesized ? { autoSynthesized: true } : {}),
       };
@@ -315,7 +370,9 @@ export function compactSquadPayload(raw: unknown): unknown {
       ...(round.completedAt !== undefined ? { completedAt: round.completedAt } : {}),
       ...(round.acceptedAt !== undefined ? { acceptedAt: round.acceptedAt } : {}),
       ...(record(round.result) ? { result: { status: round.result.status, summary: typeof round.result.summary === "string" ? round.result.summary.slice(0, 240) : round.result.summary,
-        assumptions: Array.isArray(round.result.assumptions) ? round.result.assumptions.slice(0, 3).map(a => String(a).slice(0, 160)) : [] } } : {}),
+        assumptions: Array.isArray(round.result.assumptions) ? round.result.assumptions.slice(0, 3).map(a => String(a).slice(0, 160)) : [],
+        ...(Array.isArray(round.result.verification) && round.result.verification.length
+          ? { verification: round.result.verification.slice(0, 4).map(v => String(v).slice(0, 160)) } : {}) } } : {}),
       ...(Array.isArray(round.deliverables) ? { deliverables: round.deliverables.slice(0, 3).filter(record).map(d => ({
         kind: d.kind, label: String(d.label).slice(0, 120),
         ...(typeof d.href === "string" && safeHttpHref(d.href) ? { href: d.href } : {}),

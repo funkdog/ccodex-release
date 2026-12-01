@@ -54,7 +54,7 @@ export function mountSquadReturnAnchor({ window, contracts, routeReader }: {
     const target = destination.toLowerCase();
     navigating = true; button.disabled = true;
     try {
-      window.dispatchEvent(new window.MessageEvent("message", { data: { type: "navigate-to-route", path: `/local/${encodeURIComponent(target)}` } }));
+      window.postMessage({ type: "navigate-to-route", path: `/local/${encodeURIComponent(target)}` }, "/");
       for (let attempt = 0; attempt < 80; attempt++) {
         if (disposed) return;
         if (currentThreadId() === target) { render(); return; }

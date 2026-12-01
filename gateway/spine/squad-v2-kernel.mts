@@ -713,7 +713,9 @@ export class SquadV2Kernel {
   }); }
   private noticeSummary(r: SquadV2Record, slot: SquadSlotLiveView) {
     const summary = {
-      activity: slot.activity, result: slot.result?.summary, assumptions: slot.result?.assumptions, outsideTouches: slot.delta?.outsideTouches,
+      activity: slot.activity, result: slot.result?.summary, assumptions: slot.result?.assumptions,
+      ...(slot.result?.verification?.length ? { verification: slot.result.verification.slice(0, 6).map(item => item.slice(0, 200)) } : {}),
+      outsideTouches: slot.delta?.outsideTouches,
       repoSource: slot.repo?.source ?? (slot.workspace === 'worktree' ? r.cwd : null), branch: slot.branch ?? null, headSha: slot.delta?.headSha ?? null,
       commitCount: slot.delta?.commits.length ?? 0, changedCount: slot.delta?.changed.length ?? 0, dirtyCount: slot.delta?.dirtyCount ?? 0,
       forbidViolations: slot.delta?.forbidViolations ?? [], deliverables: slot.deliverables ?? [],
@@ -722,7 +724,9 @@ export class SquadV2Kernel {
     if (Buffer.byteLength(JSON.stringify(encoded)) <= 18_000) return encoded;
     const shortList = (items?: string[]) => items?.slice(0, 8).map(item => item.slice(0, 128));
     return JSON.stringify({ ...summary, truncated: true, result: summary.result?.slice(0, 512), repoSource: summary.repoSource?.slice(0, 512) ?? null,
-      assumptions: shortList(summary.assumptions), outsideTouches: shortList(summary.outsideTouches), forbidViolations: shortList(summary.forbidViolations),
+      assumptions: shortList(summary.assumptions),
+      ...(summary.verification ? { verification: shortList(summary.verification) } : {}),
+      outsideTouches: shortList(summary.outsideTouches), forbidViolations: shortList(summary.forbidViolations),
       deliverables: summary.deliverables.slice(0, 8).map(({ kind, label, target }) => ({ kind, label: label.slice(0, 128), target: target?.slice(0, 256) })),
     });
   }

@@ -21,6 +21,11 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
   else if (message.method === "account/read") write({ id: message.id, result: { account: { type: "chatgpt", email: "native-fixture@example.test" } } });
   else if (message.method === "model/list") write({ id: message.id, result: { data: [{ id: "native-model", model: "native-model", isDefault: true }], nextCursor: null } });
   else if (message.method === "thread/list") write({ id: message.id, result: { data: [], nextCursor: null } });
+  else if (message.method === "thread/resume" && message.params?.threadId === "fixture-large-history") {
+    const text = "旧".repeat(3 * 1024 * 1024);
+    write({ id: message.id, result: { thread: { id: message.params.threadId,
+      turns: [{ id: "turn-1", items: [{ type: "agentMessage", id: "message-1", text }] }] } } });
+  }
   else if (message.method === "fixture/crash") process.exit(7);
   else if (message.method === "fixture/environment") write({ id: message.id, result: {
     codeHome: process.env.CODEX_HOME, home: process.env.HOME,

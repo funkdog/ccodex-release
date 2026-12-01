@@ -264,7 +264,7 @@ export function mountSquadStudio() {
         if (skippedLevel && level <= skippedLevel) skippedLevel = 0;
         if (
           !skippedLevel &&
-          ((hasAssumptions && /^(?:Assumptions\s*&\s*Trade-offs|关键假设与取舍|假设与取舍)/i.test(heading[2])) ||
+          ((hasAssumptions && /^(?:Unrequested\s+Additions(?:\s*&\s*Decisions)?|Assumptions\s*&\s*Trade-offs|额外设定(?:与待决项)?|我加的(?:设定)?|关键假设与取舍|假设与取舍)/i.test(heading[2])) ||
             (hasDeliverables && /^Deliverables$/i.test(heading[2])))
         ) {
           skippedLevel = level;

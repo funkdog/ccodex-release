@@ -21,7 +21,7 @@ export function validateNativeCommand(executable: string | undefined, inherited 
   return executable;
 }
 
-export async function startNativePeer({ executable, args = [], env = process.env, cwd = process.cwd(), stderr = "inherit", spineShimDirectory, spineMcp = false }: ChildOptions & { spineShimDirectory?: string; spineMcp?: boolean }) {
+export async function startNativePeer({ executable, args = [], env = process.env, cwd = process.cwd(), stderr = "inherit", spineShimDirectory, spineMcp = false, maxResponseBytes }: ChildOptions & { spineShimDirectory?: string; spineMcp?: boolean; maxResponseBytes?: number }) {
   validateNativeCommand(executable, env);
   let nativeEnv = nativeEnvironment(env), transform: typeof import("./spine/native-config.mjs").spineNativeRequest | undefined;
   if (spineShimDirectory || spineMcp) {
@@ -34,7 +34,7 @@ export async function startNativePeer({ executable, args = [], env = process.env
   const child = spawn(executable, args, { cwd, env: { ...nativeEnv, CCODEX_ROUTER_DEPTH: "1" },
     stdio: ["pipe", "pipe", stderr], windowsHide: true });
   const peer = new RpcPeer(message => writeMessage(child.stdin, transform ? transform(message) : message));
-  const disposeRead = readMessages(child.stdout, message => peer.receive(message), error => peer.close(error));
+  const disposeRead = readMessages(child.stdout, message => peer.receive(message), error => peer.close(error), { maxFrameBytes: maxResponseBytes });
   child.stdin.on("error", error => peer.close(error));
   child.on("error", error => peer.close(error));
   const exited = new Promise<void>(resolve => child.once("exit", (code, signal) => {

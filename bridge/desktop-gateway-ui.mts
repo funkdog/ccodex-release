@@ -82,7 +82,8 @@ export async function navigateDesktopSquadThread(threadId: string, anchorThreadI
   if (!navigate) return current() ?? false;
   if (current() !== expectedRoute) return false;
   if (current() === destination) return true;
-  host.dispatchEvent(new host.MessageEvent('message', { data: { type: 'navigate-to-route', path: destination } }));
+  // The host listener requires the browser-provided source window and origin.
+  host.postMessage({ type: 'navigate-to-route', path: destination }, '/');
   for (let attempt = 0; attempt < 80; attempt++) {
     if (current() === destination) return true;
     await new Promise<void>(resolve => host.setTimeout(resolve, 25));
@@ -110,7 +111,8 @@ export async function openDesktopSquadThread(targets: Iterable<{ session: CdpSes
   assertHost();
   const { session, contextId, route } = matches[0];
   const result = await session.send('Runtime.evaluate', { contextId, expression: expression(true, route), returnByValue: true, awaitPromise: true });
-  return { opened: !result.exceptionDetails && result.result?.value === true };
+  if (!result.exceptionDetails && result.result?.value === true) return { opened: true };
+  return { opened: false, reason: 'Desktop did not confirm navigation to the requested thread.' };
 }
 
 export async function runGatewayUi(receiptFile: string) {
