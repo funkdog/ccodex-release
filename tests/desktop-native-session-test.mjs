@@ -303,7 +303,7 @@ test("pinned installed modules still expose the observed native lifecycle and me
     const managerStart = initial.indexOf(rspack ? `class ${manager} ` : `${manager}=class`);
     assert.ok(managerStart >= 0, "Manager export must resolve to the manager class");
     const managerBody = initial.slice(managerStart, managerStart + 256000);
-    assert.match(managerBody, /async startConversation\(\w+,\w+(?:,\w+)?\)\{return /);
+    assert.ok(/async startConversation\(\w+(?:,\w+){1,3}\)\{return /.test(managerBody), "Manager must delegate native conversation creation");
     assert.ok(initial.includes("this.params.requestClient.getThreadPrewarmPolicy?.()"));
     assert.ok(managerBody.includes("setDefaultModelConfig(e,t,n){return this.defaultTurnConfig.writeModel(e,t,n)}"));
     if (rspack) {
@@ -354,11 +354,13 @@ test("hook lifecycle delegates native/remote/background creates and restores exa
 test("CLI creation suppresses native title inference and retains the remaining native lifecycle", async () => {
   const controller = createNativeSessionController(); controller.select("mycodex/copilot/test");
   let titles = 0, settled = 0, released = 0;
+  const assertRequestCurrent = async () => {};
   class Manager {
     hostId = "local";
     requestClient = { getThreadPrewarmPolicy: async () => "legacy" };
-    async startConversation(options, lifecycle, releaseOpening) {
+    async startConversation(options, lifecycle, releaseOpening, assertCurrent) {
       assert.equal(options.skipAutoTitleGeneration, true);
+      assert.equal(assertCurrent, assertRequestCurrent);
       await lifecycle.onFirstTurnReady({ conversationId: "cli" });
       await lifecycle.onSettled({ status: "created" });
       releaseOpening?.();
@@ -369,7 +371,7 @@ test("CLI creation suppresses native title inference and retains the remaining n
   const hooks = installNativeSessionHooks({ Manager, bus, controller, eligible: () => true });
   try {
     const result = await new Manager().startConversation({ clientUserMessageId: "draft", input: [{ type: "text", text: "hello" }] },
-      { onFirstTurnReady() { titles++; }, onSettled() { settled++; } }, () => { released++; });
+      { onFirstTurnReady() { titles++; }, onSettled() { settled++; } }, () => { released++; }, assertRequestCurrent);
     assert.equal(result, "created"); assert.equal(titles, 0); assert.equal(settled, 1); assert.equal(released, 1);
   } finally { hooks.dispose(); }
 });
