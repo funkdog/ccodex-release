@@ -216,15 +216,28 @@ test("app-server startup without initialize cannot produce a positive marker", t
 
 test("Windows Framework64 shim round-trips stdin, stdout, stderr, argv and exit through a real PE", {
   skip: process.platform !== "win32" || process.arch !== "x64", timeout: 125_000,
-}, t => {
+}, async t => {
   const dir = tmp(t), exe = path.join(dir, "shim with spaces.exe"), { marker, env } = frontendFixture(dir);
   compileWindowsPilotShim({ root, directory: dir, shim: exe, inherited: process.env });
   const argv = [nativeFixture, "exec-server", 'a b', 'x"y', '雪', '', 'ends\\'];
-  const result = spawnSync(exe, argv, { env: { ...env, [prefix + "NODE"]: process.execPath, [prefix + "FRONTEND"]: frontend },
-    encoding: "utf8", input: "probe\n", timeout: 5000, windowsHide: true });
+  const shimEnv = { ...env, [prefix + "NODE"]: process.execPath, [prefix + "FRONTEND"]: frontend };
+  const result = spawnSync(exe, argv, { env: shimEnv, encoding: "utf8", input: "probe\n", timeout: 5000, windowsHide: true });
   assert.equal(result.status, 7, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).args, argv.slice(1));
   assert.equal(JSON.parse(result.stdout).input, "probe\n");
   assert.equal(result.stderr, "native executor stderr\n");
   assert.equal(fs.existsSync(marker), false);
+  const child = spawn(exe, [nativeFixture, "app-server"], { env: shimEnv, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  const closed = new Promise(resolve => child.once("close", resolve));
+  t.after(async () => { child.stdin.end(); if (child.exitCode === null) child.kill(); await closed; });
+  child.stderr.resume();
+  const output = new Promise(resolve => child.stdout.once("data", resolve));
+  child.stdin.write('{"id":1,"method":"initialize","params":{}}\n');
+  const reply = await Promise.race([output, sleep(5000, null)]);
+  assert.ok(reply, "The native response must reach Desktop while its stdin remains open.");
+  assert.equal(JSON.parse(reply).result.userAgent, "native-fixture");
+  for (let i = 0; i < 30 && !fs.existsSync(marker); i++) await sleep(20);
+  assert.deepEqual(JSON.parse(fs.readFileSync(marker, "utf8")), { nonce: testNonce, shimPid: child.pid });
+  child.stdin.end();
+  assert.equal(await closed, 0);
 });
