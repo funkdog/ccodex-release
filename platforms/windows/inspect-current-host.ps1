@@ -1,4 +1,5 @@
 # Current-user Windows evidence only. Never activate an MSIX application.
+param([int]$PilotShimPid)
 $ErrorActionPreference = 'Stop'
 $WarningPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -82,6 +83,24 @@ public static class MyCodexPackageProcess {
     private static extern int GetPackageFullName(SafeProcessHandle handle, ref int length, StringBuilder value);
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     private static extern int GetApplicationUserModelId(SafeProcessHandle handle, ref int length, StringBuilder value);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out AttributeTag info, uint size);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AttributeTag { public uint Attributes, Tag; }
+
+    public static bool IsAppExecutionAlias(string path) {
+        const uint readAttributes = 0x80, shareAll = 7, openExisting = 3, openReparsePoint = 0x00200000;
+        const int fileAttributeTagInfo = 9;
+        const uint appExecLink = 0x8000001b;
+        using (var file = CreateFile(path, readAttributes, shareAll, IntPtr.Zero, openExisting, openReparsePoint, IntPtr.Zero)) {
+            AttributeTag info;
+            return !file.IsInvalid && GetFileInformationByHandleEx(file, fileAttributeTagInfo, out info, 8) && info.Tag == appExecLink;
+        }
+    }
 
     public sealed class Identity {
         public int pid { get; set; }
@@ -133,6 +152,7 @@ $observed = @(
             try {
                 $identity = [MyCodexPackageProcess]::Query($candidate.Id)
                 if ($null -ne $identity) { $identity }
+                elseif ($image -eq 'ChatGPT') { $unreadable += 1 }
             }
             catch { $unreadable += 1 }
             finally { $candidate.Dispose() }
@@ -140,14 +160,44 @@ $observed = @(
     }
 )
 $aliasPresent = $null
+$aliasPath = $null
+$aliasPackageLink = $false
 try {
     $local = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
     if ($local) {
-        $aliasItem = Get-Item -LiteralPath (Join-Path $local 'Microsoft\WindowsApps\OpenAI.Codex_2p2nqsd0c76g0\chatgpt-desktop.exe') -Force
+        $aliasPath = Join-Path $local 'Microsoft\WindowsApps\OpenAI.Codex_2p2nqsd0c76g0\chatgpt-desktop.exe'
+        $aliasItem = Get-Item -LiteralPath $aliasPath -Force
         $aliasPresent = -not $aliasItem.PSIsContainer
+        $aliasPackageLink = $aliasPresent -and [MyCodexPackageProcess]::IsAppExecutionAlias($aliasPath)
     }
 } catch [System.Management.Automation.ItemNotFoundException] { $aliasPresent = $false }
 catch {}
+
+$shimLineage = $null
+if ($PilotShimPid -gt 0) {
+    try {
+        $chain = @()
+        $next = $PilotShimPid
+        $childBirth = [DateTime]::MaxValue
+        while ($next -gt 0 -and $chain.Count -lt 12) {
+            $process = Get-CimInstance Win32_Process -Filter "ProcessId = $next" -Property ProcessId,ParentProcessId,ExecutablePath,CreationDate
+            if (!$process -or !$process.CreationDate -or $process.CreationDate -gt $childBirth) { break }
+            $chain += @{
+                pid = [int]$process.ProcessId
+                executable = [string]$process.ExecutablePath
+                lifetime = 'windows:' + $process.CreationDate.ToUniversalTime().Ticks.ToString()
+            }
+            $childBirth = $process.CreationDate
+            $next = [int]$process.ParentProcessId
+        }
+        $shimLineage = @($chain)
+    } catch {}
+}
+$windowsIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
+try {
+    $principal = [Security.Principal.WindowsPrincipal]::new($windowsIdentity)
+    $elevated = $windowsIdentity.IsSystem -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+} finally { $windowsIdentity.Dispose() }
 
 @{
     schemaVersion = 1
@@ -157,4 +207,8 @@ catch {}
     processes = @($observed)
     unreadableProcesses = $unreadable
     aliasPresent = $aliasPresent
+    aliasPath = $aliasPath
+    aliasPackageLink = $aliasPackageLink
+    elevated = $elevated
+    shimLineage = $shimLineage
 } | ConvertTo-Json -Depth 8 -Compress

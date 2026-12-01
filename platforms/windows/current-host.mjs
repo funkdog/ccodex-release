@@ -12,18 +12,20 @@ const alias = "chatgpt-desktop.exe";
 const aumid = `${family}!App`;
 const probe = fileURLToPath(new URL("./inspect-current-host.ps1", import.meta.url));
 const equals = (a, b) => typeof a === "string" && a.toLowerCase() === b.toLowerCase();
-const samePath = (a, b) => absoluteDrivePath(a) && absoluteDrivePath(b) &&
+export const sameWindowsPilotPath = (a, b) => absoluteDrivePath(a) && absoluteDrivePath(b) &&
   equals(path.win32.normalize(a).replace(/\\+$/, ""), path.win32.normalize(b).replace(/\\+$/, ""));
+const samePath = sameWindowsPilotPath;
 
 function absoluteDrivePath(value) {
   return typeof value === "string" && /^[a-z]:[\\/][^:*?"<>|\x00-\x1f]+$/i.test(value);
 }
 
-function collectWindowsEvidence() {
+function collectWindowsEvidence(shimPid) {
   const systemRoot = process.env.SystemRoot || process.env.WINDIR;
   const env = windowsSystemEnvironment();
   const shell = path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const result = spawnSync(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", probe], {
+  const result = spawnSync(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", probe,
+    ...(shimPid ? ["-PilotShimPid", String(shimPid)] : [])], {
     encoding: "utf8", windowsHide: true, timeout: 30_000, maxBuffer: 256 * 1024, env,
   });
   if (result.status !== 0 || result.error) {
@@ -72,9 +74,11 @@ function expectedManifest(app) {
 
 /** Collect evidence for the registered package. No result enables Desktop activation. */
 export function inspectWindowsCurrentHost({ appPath, platform = process.platform, release = os.release(),
-  collect = collectWindowsEvidence } = {}) {
+  collect = collectWindowsEvidence, pilot = false, shimPid } = {}) {
   if (platform !== "win32") throw Object.assign(new Error("Windows host inspection requires Windows."), { code: "WINDOWS_HOST_UNSUPPORTED" });
-  const raw = readEvidence(collect);
+  if (shimPid !== undefined && (!pilot || !Number.isSafeInteger(shimPid) || shimPid < 1 || shimPid > 2147483647))
+    throw new Error("Invalid Windows pilot shim process id.");
+  const raw = readEvidence(() => collect(shimPid));
   const result = { schemaVersion: 1, host: "current", platform, inspectionOnly: true, activationReady: false,
     launchPerformed: false, windows: { release, architecture: raw.osArchitecture, productType: raw.productType } };
   const report = (status, detail) => ({ ...result, status, detail });
@@ -116,8 +120,14 @@ export function inspectWindowsCurrentHost({ appPath, platform = process.platform
     }
   }
   result.processState = result.unresolvedProcessCount ? "indeterminate" : result.running.length ? "matching-observed" : "none-observed";
+  if (pilot) {
+    result.nonElevated = raw.elevated === false;
+    result.alias.path = raw.aliasPath;
+    result.alias.packageLink = raw.aliasPackageLink === true;
+    result.shimLineage = raw.shimLineage ?? null;
+  }
   if (item.version !== observedVersion) return report("package-version-unverified", "The installed version differs from the x64 package observed in the public distribution.");
-  return report("activation-unvalidated", "The public package layout was observed. Verify alias ownership, process-only environment inheritance, native/CLI routing and recovery on Windows before enabling activation.");
+  return report("activation-unvalidated", "The public package layout was observed. The explicit pilot requires new-host identity and a native CLI handshake.");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

@@ -76,6 +76,7 @@ export async function launchDesktop({
   inspectOnly = false,
   inspectHost = inspectBackendHost,
   inspectWindowsHost,
+  runWindowsPilot,
   start = spawn,
   preflight = run,
   selectRuntime = desktopSnapshot,
@@ -96,6 +97,13 @@ export async function launchDesktop({
   selection ||= resolveDesktopMode({ arguments: args, inherited, legacyHome: home });
   args = selection.arguments;
   inspectOnly ||= selection.inspectOnly;
+  if (selection.windowsPilot) {
+    if (platform !== "win32" || selection.host !== "current" || selection.mode !== "app-server-gateway" ||
+        !selection.activate || inspectOnly || selection.prepareOnly || args.length)
+      throw new Error("Windows pilot requires explicit activation of a current app-server-gateway host on Windows.");
+    runWindowsPilot ||= (await import("../platforms/windows/desktop-pilot.mjs")).runWindowsPilot;
+    return runWindowsPilot({ root, selection, inherited });
+  }
   if (selection.mode === "app-server-gateway" && !["current", "isolated"].includes(selection.host)) throw new Error("Gateway mode requires an explicit Desktop host.");
   // Current-host preparation/activation never enters the isolated snapshot
   // and profile preparation below.
