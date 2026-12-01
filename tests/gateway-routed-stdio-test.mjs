@@ -4,10 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
+import { finished } from "node:stream/promises";
 import test from "node:test";
 import { startGateway } from "../gateway/server.mjs";
-import { readMessages, writeMessage } from "../gateway/ipc.mjs";
+import { maxNativeResponseFrame, readMessages, writeMessage } from "../gateway/ipc.mjs";
+import { runRoutedStdio } from "../gateway/routed-stdio.mjs";
 import { connectGateway } from "../gateway/ipc.mjs";
 import { RpcPeer } from "../gateway/rpc-peer.mjs";
 
@@ -26,6 +28,31 @@ test("RPC framing counts split UTF-8 bytes and stops reading after an oversized 
   assert.deepEqual(received, ["旧"]);
   assert.equal(errors.length, 1);
   assert.match(errors[0].message, /RPC frame exceeds limit/);
+});
+
+test("Desktop output bounds queued ordinary bytes and rejects writes on a closed stream", async t => {
+  const limit = 8 * 1024 * 1024;
+  const large = "h".repeat(17 * 1024 * 1024);
+  const ordinary = "a".repeat(limit - 3); // JSON quotes and LF bring this to exactly 8 MiB.
+  let release;
+  const output = new Writable({ write(chunk, encoding, done) {
+    if (!release) release = done;
+    else done();
+  } });
+  t.after(() => output.destroy());
+  const send = value => writeMessage(output, value, undefined, maxNativeResponseFrame);
+  send(large);
+  send(ordinary);
+  send(ordinary);
+  const queued = output.writableLength;
+  assert.equal(queued, Buffer.byteLength(large) + 3 + 2 * limit);
+  assert.throws(() => send("overflow"), /too slow/);
+  assert.throws(() => send(large), /large.*pending/);
+  assert.equal(output.writableLength, queued);
+  release();
+  output.end();
+  await finished(output);
+  assert.throws(() => send("after EOF"), /closed/);
 });
 
 for (const viaAperitif of process.platform === "darwin" ? [false, true] : [false]) test(
@@ -185,6 +212,39 @@ test("native app-server exit closes the frontend without retrying or leaving an 
   await assert.rejects(peer.request("fixture/crash", {}, { timeoutMs: 5000 }), /disconnected/);
   assert.equal(await exited, 1);
   assert.deepEqual(fs.readdirSync(home), ["connection.json"]);
+});
+
+test("routed stdio tears down the native peer when Desktop closes a blocked output", { timeout: 10000 }, async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "rt-output-close-"));
+  const file = path.join(home, "connection.json");
+  fs.writeFileSync(file, JSON.stringify({ home, endpoint: path.join(home, "unused"), token: randomUUID(), generation: "test" }), { mode: 0o600 });
+  const input = new PassThrough();
+  const initialized = Promise.withResolvers();
+  const output = new Writable({ write(chunk, encoding, done) {
+    if (chunk.length > 8 * 1024 * 1024) this.destroy();
+    else {
+      const reply = JSON.parse(chunk.toString());
+      done();
+      if (reply.id === 0) initialized.resolve(reply.result);
+    }
+  } });
+  const running = runRoutedStdio({ args: [nativeFixture, "app-server"], input, output, env: {
+    HOME: home, CODEX_HOME: home, PATH: process.env.PATH, TEST_CCODEX_NATIVE_PROCESS: "test-only",
+    CCODEX_NATIVE_CLI: process.execPath, CCODEX_GATEWAY_CONNECTION: file,
+  } });
+  t.after(async () => {
+    input.end(); output.destroy();
+    try { await running; } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  });
+  const timeout = AbortSignal.timeout(5000);
+  const pending = new Promise((_, reject) => timeout.addEventListener("abort", () => reject(timeout.reason), { once: true }));
+  writeMessage(input, { id: 0, method: "initialize", params: {} });
+  assert.equal((await Promise.race([initialized.promise, pending])).userAgent, "native-fixture");
+  writeMessage(input, { id: 1, method: "thread/resume", params: { threadId: "fixture-large-history", excludeTurns: false } });
+  assert.equal(await Promise.race([running, pending]), 1);
+  assert.equal(output.destroyed, true);
+  // Caller-owned stdin is still open; an output disconnect initiated the exit.
+  assert.equal(input.writableEnded, false);
 });
 
 

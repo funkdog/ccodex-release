@@ -5,9 +5,11 @@ import net from "node:net";
 import { randomUUID } from "node:crypto";
 
 const maxFrame = 8 * 1024 * 1024;
+const maxPendingRegular = maxFrame * 2;
 // The official app-server can return full native histories in a single reply.
 // Only the routed Desktop's native response path opts into this budget.
 export const maxNativeResponseFrame = 256 * 1024 * 1024;
+const desktopWrites = new WeakMap<Writable, { regularBytes: number; largePending: boolean }>();
 /** Line framing shared by stdio and private IPC. No process-global request IDs. */
 export function readMessages<P = AppParams, R = AppPayload>(stream: Readable, receive: (message: RpcMessage<P, R> & { hello?: number; token?: string; generation?: string }) => void, fail: (error: unknown) => void, { maxFrameBytes = maxFrame }: { maxFrameBytes?: number } = {}) {
   if (!Number.isSafeInteger(maxFrameBytes) || maxFrameBytes < 1 || maxFrameBytes > maxNativeResponseFrame) throw new Error("Invalid RPC frame budget.");
@@ -38,9 +40,35 @@ export function readMessages<P = AppParams, R = AppPayload>(stream: Readable, re
 
 export function writeMessage(stream: Writable, value: unknown, callback?: () => void, maxFrameBytes = maxFrame) {
   const bytes = JSON.stringify(value) + "\n";
-  if (Buffer.byteLength(bytes) > maxFrameBytes) throw new Error("RPC frame exceeds limit.");
-  if (stream.writableLength > maxFrame * 2) throw new Error("RPC consumer is too slow.");
-  stream.write(bytes, callback);
+  const size = Buffer.byteLength(bytes);
+  if (size > maxFrameBytes) throw new Error("RPC frame exceeds limit.");
+  if (maxFrameBytes <= maxFrame) {
+    if (stream.writableLength > maxPendingRegular) throw new Error("RPC consumer is too slow.");
+    stream.write(bytes, callback);
+    return;
+  }
+  if (!stream.writable) throw new Error("RPC output is closed.");
+
+  // Let ordinary replies queue behind one large history without granting
+  // either lane additional capacity when the consumer stops reading.
+  const pending = desktopWrites.get(stream) ?? { regularBytes: 0, largePending: false };
+  const large = size > maxFrame;
+  if (large && pending.largePending) throw new Error("An RPC large frame is already pending.");
+  if (!large && pending.regularBytes + size > maxPendingRegular) throw new Error("RPC consumer is too slow.");
+  if (large) pending.largePending = true;
+  else pending.regularBytes += size;
+  desktopWrites.set(stream, pending);
+  const release = () => {
+    if (large) pending.largePending = false;
+    else pending.regularBytes -= size;
+    if (!pending.largePending && pending.regularBytes === 0) desktopWrites.delete(stream);
+  };
+  try {
+    stream.write(bytes, error => { release(); if (!error) callback?.(); });
+  } catch (error) {
+    release();
+    throw error;
+  }
 }
 
 export function attachConnection(socket: net.Socket, { token, generation, handle, onClose, afterReply, traceToken, hostToken, workerToken }: { token: string; generation: string; traceToken?: string; hostToken?: string; workerToken?: string; handle: (method: string, params: GatewayParams, connection: GatewayConnection) => Promise<unknown>; onClose: (connection: GatewayConnection) => void; afterReply?: (method: string, result: unknown) => void }) {

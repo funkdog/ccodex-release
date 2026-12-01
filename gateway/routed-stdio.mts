@@ -161,18 +161,27 @@ export async function runRoutedStdio({ args = process.argv.slice(2), env = proce
   }, () => { failure = true; close(); });
   input.once("end", close);
   input.once("error", close);
+  const outputClosed = () => { failure = true; close(); };
+  output.on("error", outputClosed);
+  output.once("close", outputClosed);
   const signal = () => close();
   process.once("SIGTERM", signal);
   process.once("SIGINT", signal);
   if (native.closed) { failure = true; close(); }
+  if (!output.writable) outputClosed();
   try { await ended; }
   finally {
     stopReading(); input.off("end", close); input.off("error", close);
     process.off("SIGTERM", signal); process.off("SIGINT", signal);
-    const hostClosed = host?.close();
-    await router.close();
-    await hostClosed;
-    await trace?.close();
+    try {
+      const hostClosed = host?.close();
+      await router.close();
+      await hostClosed;
+      await trace?.close();
+    } finally {
+      output.off("error", outputClosed);
+      output.off("close", outputClosed);
+    }
   }
   return failure ? 1 : 0;
 }
