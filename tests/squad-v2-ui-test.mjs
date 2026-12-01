@@ -1151,11 +1151,17 @@ test("Studio system-wait buttons open the matching Desktop route, preserve clean
     { slotId: "clean", continuity: "clean", task: "Verify", touches: [] },
   ] });
   const clean = snap.slots.find(s => s.slotId === "clean"), expert = snap.slots.find(s => s.slotId === "expert");
-  await desktop.setContent(`<main><div data-above-composer-conversation-id="local:${f.anchorId}"></div><section data-composer-input><div contenteditable="true">Keep my draft</div></section></main>`);
+  await desktop.route("http://127.0.0.1/", route => route.fulfill({ contentType: "text/html",
+    body: `<main><div data-above-composer-conversation-id="local:${f.anchorId}"></div><section data-composer-input><div contenteditable="true">Keep my draft</div></section></main>` }));
+  await desktop.goto("http://127.0.0.1/");
   await desktop.evaluate(version => {
     globalThis.codexWindowType = "electron"; globalThis.electronBridge = { getSentryInitOptions: () => ({ appVersion: version }) };
     globalThis.routes = [];
-    addEventListener("message", event => { if (event.data?.type === "navigate-to-route" && !globalThis.blockNavigation) { routes.push(event.data.path); document.querySelector('[data-above-composer-conversation-id]').setAttribute('data-above-composer-conversation-id', event.data.path); } });
+    addEventListener("message", event => {
+      if (event.source !== window || event.origin !== location.origin || event.data?.type !== "navigate-to-route" || globalThis.blockNavigation) return;
+      routes.push(event.data.path);
+      document.querySelector('[data-above-composer-conversation-id]').setAttribute('data-above-composer-conversation-id', event.data.path);
+    });
   }, currentHostContracts.at(-1).version);
   f.threads.get(clean.threadId).status = { type: "active", activeFlags: ["waitingOnApproval"] };
   await studio.goto(snap.studioUrl);
@@ -1172,6 +1178,7 @@ test("Studio system-wait buttons open the matching Desktop route, preserve clean
   await desktop.evaluate(() => globalThis.blockNavigation = true);
   const unacknowledged = await openDesktopSquadThread(targets, { threadId: clean.threadId, anchorThreadId: f.anchorId }, () => {});
   assert.equal(unacknowledged.opened, false, "dispatching a route message alone is not successful navigation");
+  assert.match(unacknowledged.reason, /did not confirm navigation/);
   await desktop.evaluate(() => globalThis.blockNavigation = false);
 
 

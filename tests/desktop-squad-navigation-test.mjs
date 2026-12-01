@@ -33,7 +33,7 @@ test("Desktop loads sidebar and return navigation without a drawer, shortcut, du
       queueMicrotask(() => dispatchEvent(new CustomEvent("fixtureResponse", { detail: { id: request.id, ...(fixtureFail ? { error: "offline" } : { result: fixtureSnapshot }) } })));
     };
     addEventListener("message", event => {
-      if (event.data?.type !== "navigate-to-route") return;
+      if (event.source !== window || event.origin !== location.origin || event.data?.type !== "navigate-to-route") return;
       fixtureRoutes.push(event.data.path);
       document.querySelector('[data-above-composer-conversation-id]').setAttribute('data-above-composer-conversation-id', `local:${event.data.path.split('/').pop()}`);
     });
