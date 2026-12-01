@@ -151,6 +151,7 @@ export interface SquadSlotResult {
   status: SquadSelfReportStatus;
   summary: string;
   assumptions: string[];
+  verification?: string[];
   body: string;
   deliverables?: SquadDeliverable[];
   criteriaMet?: string[];

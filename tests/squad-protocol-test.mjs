@@ -6,7 +6,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createSquadNativeHandler } from '../gateway/squad-native-peer.mjs';
 import { HostThreadBroker } from '../gateway/host-threads.mjs';
-import { compactSquadPayload, parseResult, projectBrief, summarizeDelta, validateState } from '../gateway/spine/squad-v2-state.mjs';
+import { compactSquadPayload, parseResult, projectBrief, summarizeDelta, validateResultSections, validateState } from '../gateway/spine/squad-v2-state.mjs';
 
 const sharedState = {
   schemaVersion: 2, squadId: 'fixture', revision: 4, title: 'Fixture', intent: 'Shared purpose',
@@ -44,9 +44,12 @@ test('briefs scope criteria and references, and only unchanged stateful turns ge
   assert.match(brief, /forbid[\s\S]*secret\/\*\*/);
   assert.match(brief, /node .*check-delivery\.mjs/);
   assert.match(brief, /automatically collects.*commits/i);
+  assert.match(brief, /Unrequested Additions & Decisions/);
+  assert.match(brief, /## Verification/);
   for (const changed of [{ ...options, incrementalFromRevision: 3 }, { ...options, promptOnly: false }]) {
     const full = projectBrief(sharedState, slot, 'Review', [], changed);
     assert.match(full, /## Shared Purpose[\s\S]*## Architecture Red Lines[\s\S]*## Shared Contracts/);
+    assert.match(full, /call-site\/test discovery/);
     assert.doesNotMatch(full, /Shared STATE unchanged/);
   }
   const clean = projectBrief(sharedState, { ...slot, continuity: 'clean' }, 'Private task', [], options);
@@ -73,6 +76,31 @@ test('reports accept decorated status and localized assumptions while retaining 
   assert.equal(parseResult('---\nstatus: done\nsummary: Original\n---', 0).summary, 'Original');
   assert.deepEqual(parseResult('status: done\n## Changes\nReal report', 1).assumptions, []);
   assert.deepEqual(parseResult('status: done\n## Assumptions & Trade-offs\n## Evidence\nDetails', 1).assumptions, []);
+  const structured = parseResult([
+    'status: done',
+    'summary: Segment codec verified',
+    '## Verification',
+    '- pnpm verify (43 passed)',
+    '- latency P95 23.8ms',
+    '## Unrequested Additions & Decisions',
+    '- None.',
+  ].join('\n'), 7);
+  assert.deepEqual(structured.assumptions, []);
+  assert.deepEqual(structured.verification, ['- pnpm verify (43 passed)', '- latency P95 23.8ms']);
+  const withAdditions = parseResult([
+    'status: done',
+    'summary: Added local fallback cap',
+    '## 验证证据',
+    '- node --test passed',
+    '## 额外设定与待决项',
+    '- Capped inline segment size at 64 MiB',
+  ].join('\n'), 8);
+  assert.deepEqual(withAdditions.assumptions, ['- Capped inline segment size at 64 MiB']);
+  assert.deepEqual(withAdditions.verification, ['- node --test passed']);
+  assert.doesNotThrow(() => validateResultSections(structured.body, { requireVerification: true }));
+  assert.throws(() => validateResultSections('status: done\nsummary: Missing sections\n', { requireVerification: false }), /Unrequested Additions & Decisions/);
+  assert.throws(() => validateResultSections('status: blocked\n## Unrequested Additions & Decisions\n', { requireVerification: false }), /Unrequested Additions & Decisions/);
+  assert.throws(() => validateResultSections('status: done\nsummary: Missing verification\n## Unrequested Additions & Decisions\nNone\n', { requireVerification: true }), /Verification/);
   assert.throws(() => parseResult('\x60\x60\x60\nstatus: done\n\x60\x60\x60\nstatus: completed', 0), /status/i);
 });
 
@@ -84,11 +112,14 @@ test('compact status and integration replies preserve repo and physical evidence
   assert.deepEqual(summary.forbidViolations, violations);
   const repo = { source: '/code/core-service', branch: 'topic' };
   const integrations = { ext: { source: repo.source, repoKey: 'ext', branch: 'integration', worktreePath: '/tmp/integration' } };
-  const snapshot = { integrations, slots: [{ repo, delta, rounds: [{ round: 1, repo, deltaSummary: summary }] }] };
+  const result = { status: 'done', summary: 'OK', assumptions: [], verification: ['- verify passed'] };
+  const snapshot = { integrations, slots: [{ repo, delta, result, rounds: [{ round: 1, repo, deltaSummary: summary, result }] }] };
   const compact = compactSquadPayload({ delta, snapshot });
   assert.deepEqual(compact.snapshot.integrations, integrations);
   assert.deepEqual(compact.snapshot.slots[0].repo, repo);
   assert.deepEqual(compact.snapshot.slots[0].rounds[0].repo, repo);
+  assert.deepEqual(compact.snapshot.slots[0].result.verification, result.verification);
+  assert.deepEqual(compact.snapshot.slots[0].rounds[0].result.verification, result.verification);
   for (const projected of [compact.delta, compact.snapshot.slots[0].delta, compact.snapshot.slots[0].rounds[0].deltaSummary]) {
     assert.equal(projected.dirtyCount, 0);
     assert.deepEqual(projected.forbidViolations, violations);

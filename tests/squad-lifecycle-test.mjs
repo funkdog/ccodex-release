@@ -1313,12 +1313,15 @@ test("Phase 3 close archives clean worktrees, preserves dirty trees, and lists h
   assert.doesNotMatch(gitCalls, /built-in: git cat-file/);
   await fs.rm(warmTrace);
   await c7Report(f, clean, "done", "preserved clean receipt");
+  await fs.appendFile(path.join(clean.worktreePath, ".mycodex", "result.md"), "\n## Verification\n- archive fixture verified\n");
   for (const slot of [dirty, ignored]) f.threads.get(slot.threadId).status = { type: "idle" };
   await fs.writeFile(path.join(dirty.worktreePath, "tracked.txt"), "uncommitted\n");
   await fs.writeFile(path.join(ignored.worktreePath, "ignored.txt"), "ignored user data\n");
   const closed = await f.kernel.close({ squadId });
   assert.equal(closed.status, "closed");
-  assert.equal(closed.slots.find(s => s.slotId === "clean").result.summary, "preserved clean receipt");
+  const closedReceipt = closed.slots.find(s => s.slotId === "clean").result;
+  assert.equal(closedReceipt.summary, "preserved clean receipt");
+  assert.deepEqual(closedReceipt.verification, ["- archive fixture verified"]);
   assert.equal(await exists(clean.worktreePath), false);
   assert.equal(await exists(initial.integrationWorktree), false);
   for (const branch of [clean.branch, initial.integrationBranch]) await assert.rejects(git(root, "show-ref", "--verify", "refs/heads/" + branch));
@@ -1477,7 +1480,10 @@ test("Phase 4 delivery checker and notice reflect staged, unstaged and forbidden
   assert.deepEqual(slot.rounds[0].inputs, ["ticket-42", "artifact-reference"]);
   assert.equal(slot.rounds[0].stateRevisionSent, snap.state.revision);
   await assert.rejects(check(), error => error.code === 1 && /result\.md: missing/.test(error.stderr));
+  await fs.writeFile(path.join(cwd, ".mycodex", "result.md"), "status: done\nsummary: Missing sections\n");
+  await assert.rejects(check(), error => error.code === 1 && /Unrequested Additions & Decisions/.test(error.stderr));
   await c7Report(f, slot);
+  await fs.appendFile(path.join(cwd, ".mycodex", "result.md"), "\n## Verification\n- ledger check passed\n");
   assert.match((await check()).stdout, /Delivery ready/);
   await fs.writeFile(path.join(cwd, "private", "settings.txt"), "staged\n");
   await git(cwd, "add", "private/settings.txt");
@@ -1502,6 +1508,7 @@ test("Phase 4 delivery checker and notice reflect staged, unstaged and forbidden
   assert.equal(bill.changedCount, live.slots[0].delta.changed.length);
   assert.equal(bill.dirtyCount, 2);
   assert.deepEqual(bill.forbidViolations, ["private/settings.txt"]);
+  assert.deepEqual(bill.verification, ["- ledger check passed"]);
   assert.ok(bill.deliverables.some(item => item.kind === "mr"));
   // A forbidden commit remains forbidden even if a later commit restores it.
   await git(cwd, "commit", "-m", "Temporarily edited the forbidden path");

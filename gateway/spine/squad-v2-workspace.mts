@@ -334,7 +334,7 @@ export function deliveryCheckScript(cwd: string, baseSha: string | null | undefi
   const stateModule = new URL('./squad-v2-state.mjs', import.meta.url);
   return `import fs from "node:fs/promises";
 import { constants } from "node:fs";
-import { parseResult } from ${JSON.stringify(stateModule.href)};
+import { validateResultSections } from ${JSON.stringify(stateModule.href)};
 import { workspaceDelta } from ${JSON.stringify(import.meta.url)};
 
 const resultFile = new URL("./result.md", import.meta.url);
@@ -345,7 +345,7 @@ try {
   try {
     const stat = await file.stat();
     if (!stat.isFile()) throw new Error("result.md must be a regular file");
-    parseResult(await file.readFile("utf8"), stat.mtimeMs);
+    validateResultSections(await file.readFile("utf8"), { requireVerification: touches.length > 0 });
   } finally { await file.close(); }
 } catch (error) { errors.push("result.md: " + (error.code === "ENOENT" ? "missing" : error.message)); }
 if (baseSha) {

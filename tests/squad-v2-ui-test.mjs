@@ -340,6 +340,12 @@ test("Studio Markdown preserves structure, fence contents and section boundaries
   assert.equal(await page.locator(".assumptions-list code").textContent(), "code");
   assert.equal(await page.locator(".assumptions-list strong").textContent(), "Safe");
 
+  await render("status: done\nsummary: Delivery\n## Verification\n- 4 tests passed\n## Unrequested Additions & Decisions\n- Recorded choice", ["- Recorded choice"]);
+  assert.deepEqual(await result.locator("h2").allTextContents(), ["Verification"]);
+  assert.match(await result.innerText(), /4 tests passed/);
+  assert.equal(await page.locator(".assumptions-list li").textContent(), "Recorded choice");
+  await render(body);
+
   for (const theme of ["light", "dark"]) {
     await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
     assert.equal(await result.evaluate(node => node.scrollWidth <= node.clientWidth), true, `long result path fits ${theme}`);
