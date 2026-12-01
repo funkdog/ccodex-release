@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 import { startGateway } from "../gateway/server.mjs";
 import { readMessages, writeMessage } from "../gateway/ipc.mjs";
@@ -12,6 +13,21 @@ import { RpcPeer } from "../gateway/rpc-peer.mjs";
 
 const frontend = path.resolve(import.meta.dirname, "../gateway/routed-stdio.mjs");
 const nativeFixture = path.resolve(import.meta.dirname, "fixtures/native-app-server.mjs");
+test("RPC framing counts split UTF-8 bytes and stops reading after an oversized line", () => {
+  const stream = new PassThrough();
+  const received = [], errors = [];
+  readMessages(stream, message => received.push(message), error => errors.push(error), { maxFrameBytes: 5 });
+  const line = Buffer.from('"旧"\n');
+  stream.write(line.subarray(0, 2));
+  stream.write(line.subarray(2));
+  stream.write('123');
+  stream.write('456\n0\n');
+  stream.end('1\n');
+  assert.deepEqual(received, ["旧"]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /RPC frame exceeds limit/);
+});
+
 for (const viaAperitif of process.platform === "darwin" ? [false, true] : [false]) test(
   `Desktop's initialize-only handshake registers the owning app PID${viaAperitif ? " through the macOS Aperitif helper" : ""}`,
   { timeout: 15000 }, async t => {
@@ -127,6 +143,30 @@ test("Local Work exec-server bypass preserves arguments, stdin, output, exit and
   assert.equal(result.stderr, "native executor stderr\n");
   assert.deepEqual(JSON.parse(result.stdout), { input: "executor input\n", args: args.slice(1),
     home: "/fixture-home", codeHome: "/fixture-profile", executorFlag: "1", recursive: null, gateway: null });
+});
+
+test("large native history resumes without disconnecting the Desktop frontend", { timeout: 10000 }, async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "rt-history-"));
+  const file = path.join(home, "connection.json");
+  fs.writeFileSync(file, JSON.stringify({ home, endpoint: path.join(home, "unused"), token: randomUUID(), generation: "test" }), { mode: 0o600 });
+  const child = spawn(process.execPath, [frontend, nativeFixture, "app-server"], {
+    env: { HOME: home, PATH: process.env.PATH, TEST_CCODEX_NATIVE_PROCESS: "test-only",
+      CCODEX_NATIVE_CLI: process.execPath, CCODEX_GATEWAY_CONNECTION: file }, stdio: ["pipe", "pipe", "pipe"] });
+  child.stderr.resume();
+  const peer = new RpcPeer(message => writeMessage(child.stdin, message));
+  readMessages(child.stdout, message => peer.receive(message), error => peer.close(error), { maxFrameBytes: 16 * 1024 * 1024 });
+  const exited = new Promise(resolve => child.once("close", code => { peer.close(); resolve(code); }));
+  t.after(async () => {
+    child.stdin.end();
+    const timer = setTimeout(() => child.kill("SIGKILL"), 5500);
+    try { await exited; } finally { clearTimeout(timer); fs.rmSync(home, { recursive: true, force: true }); }
+  });
+  await peer.request("initialize", { clientInfo: { name: "desktop", version: "1" } }, { timeoutMs: 5000 });
+  const { thread } = await peer.request("thread/resume", { threadId: "fixture-large-history", excludeTurns: false }, { timeoutMs: 5000 });
+  assert.equal(thread.id, "fixture-large-history");
+  assert.ok(thread.turns[0].items[0].text === "旧".repeat(3 * 1024 * 1024));
+  const models = await peer.request("model/list", {}, { timeoutMs: 5000 });
+  assert.equal(models.data[0].model, "native-model");
 });
 
 test("native app-server exit closes the frontend without retrying or leaving an idle wrapper", { timeout: 10000 }, async t => {

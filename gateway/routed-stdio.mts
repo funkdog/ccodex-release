@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { AppServerRouter } from "./router.mjs";
 import { RpcPeer } from "./rpc-peer.mjs";
 import { startNativePeer, nativeEnvironment, validateNativeCommand } from "./native-peer.mjs";
-import { connectGateway, readMessages, writeMessage } from "./ipc.mjs";
+import { connectGateway, maxNativeResponseFrame, readMessages, writeMessage } from "./ipc.mjs";
 import { readThreadOwnership } from "./state.mjs";
 import { copilotProviderArguments, copilotProviderConfig, copilotProviderId } from "./copilot-provider.mjs";
 import { googleProviderArguments, googleProviderConfig, googleProviderId, googleProviderToken } from "./google-provider.mjs";
@@ -92,14 +92,15 @@ export async function runRoutedStdio({ args = process.argv.slice(2), env = proce
   const googleProvider = config.engines?.find((engine): engine is EngineConfig & { adapter: "codex-gemini" } =>
     engine.adapter === "codex-gemini" && engine.enabledModels?.length !== 0);
   if (googleProvider) providerArgs.push(...googleProviderArguments(googleProvider));
-  const native = await startNativePeer({ executable, args: [...args, ...providerArgs, ...spineArgs],
-    spineShimDirectory: config.spine?.shimDirectory,
-    spineMcp: config.spine?.mcp,
-    env: { ...env, ...(googleProvider ? { MYCODEX_GOOGLE_TOKEN: googleProviderToken(config.token) } : {}) } });
   // Explicit listeners are auxiliary protocol services (including Code Mode's
   // node_repl child), not the Desktop's primary stdio frontend. Keep routing
   // intact without advertising their parent PID as a Desktop native host.
   const desktopHostChannel = !args.some(arg => arg === "--listen" || arg.startsWith("--listen="));
+  const maxResponseBytes = desktopHostChannel ? maxNativeResponseFrame : undefined;
+  const native = await startNativePeer({ executable, args: [...args, ...providerArgs, ...spineArgs],
+    maxResponseBytes, spineShimDirectory: config.spine?.shimDirectory,
+    spineMcp: config.spine?.mcp,
+    env: { ...env, ...(googleProvider ? { MYCODEX_GOOGLE_TOKEN: googleProviderToken(config.token) } : {}) } });
   const ownsThread = (id: string) => readThreadOwnership(path.join(config.home, "gateway", "threads"), id);
   let host: ReturnType<typeof import("./native-host-peer.mjs").createNativeHostPeer> | undefined;
   const pendingNativeDeletions = new Set<string>();
@@ -113,7 +114,7 @@ export async function runRoutedStdio({ args = process.argv.slice(2), env = proce
       return startNativePeer({ executable,
         args: [...args, ...selectedArgs, ...spineArgs, "-c", `model_provider=${JSON.stringify(id)}`,
           "-c", `model_catalog_json=${JSON.stringify(selectedConfig.model_catalog_json)}`],
-        spineShimDirectory: config.spine?.shimDirectory, spineMcp: config.spine?.mcp,
+        maxResponseBytes, spineShimDirectory: config.spine?.shimDirectory, spineMcp: config.spine?.mcp,
         env: { ...env, ...(googleProvider ? { MYCODEX_GOOGLE_TOKEN: googleProviderToken(config.token) } : {}) } });
     },
     onNativeEvent: trace ? event => trace.record(event) : undefined,
@@ -141,7 +142,7 @@ export async function runRoutedStdio({ args = process.argv.slice(2), env = proce
         for (const id of pendingNativeDeletions) { await host.deleted(id); pendingNativeDeletions.delete(id); }
       })().catch(() => { if (!router.closed) warn("Optional native host channel is unavailable; native routing continues."); });
     },
-    send: message => writeMessage(output, message),
+    send: message => writeMessage(output, message, undefined, maxResponseBytes),
     warn: message => process.stderr.write(`MyCodex: ${message}\n`),
     onNativeClose: () => { failure = true; close(); },
     connectGateway: async () => {
